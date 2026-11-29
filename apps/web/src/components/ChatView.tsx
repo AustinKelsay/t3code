@@ -53,6 +53,13 @@ import {
 import { useQueuedRunEdit } from "./chat/useQueuedRunEdit";
 import { recallCheckoutIsRepo, rememberCheckoutIsRepo } from "./ChatView.logic";
 import { useLogicalProjectEnvironments } from "../hooks/useLogicalProjectEnvironments";
+import {
+  isProviderPrivateInSnapshot,
+  readFencingSnapshot,
+  resolveThreadFenceInSnapshot,
+  useFencingSnapshot,
+} from "../state/fencing";
+import { readLocalApi } from "../localApi";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useProjectScriptEditing } from "./chat/useProjectScriptEditing";
 import { RightPanelSurfaceContent } from "./chat/RightPanelSurfaceContent";
@@ -3276,6 +3283,42 @@ export default function ChatView(props: ChatViewProps) {
     setPendingServerThreadStartFromOriginByThreadId,
     scheduleComposerFocus: scheduleComposerFocusStable,
   });
+  useFencingSnapshot(environmentId);
+  const onProviderModelSelectWithFenceGuard = useStableCallback(
+    (instanceId: ProviderInstanceId, model: string, options?: { focusComposer?: boolean }) => {
+      if (activeThread && !isLocalDraftThread) {
+        const snapshot = readFencingSnapshot(environmentId);
+        const fence = resolveThreadFenceInSnapshot(snapshot, activeThread);
+        const currentInstanceId =
+          activeRuntime?.providerInstanceId ?? activeThread.modelSelection.instanceId;
+        const targetEntry = providerStatuses.find((provider) => provider.instanceId === instanceId);
+        const targetIsPrivate = isProviderPrivateInSnapshot(
+          snapshot,
+          instanceId,
+          targetEntry?.displayName,
+        );
+        if (fence.fenced && !targetIsPrivate && instanceId !== currentInstanceId) {
+          const api = readLocalApi();
+          if (api) {
+            void api.dialogs
+              .confirm(
+                gt(
+                  "This thread is fenced. Switch to {provider} anyway? Switching will send future turns to a non-private provider while keeping this thread hidden from other cloud agents until you unfence it.",
+                  { provider: targetEntry?.displayName ?? instanceId },
+                ),
+              )
+              .then((confirmed: boolean) => {
+                if (confirmed) {
+                  onProviderModelSelectStable(instanceId, model, options);
+                }
+              });
+            return;
+          }
+        }
+      }
+      onProviderModelSelectStable(instanceId, model, options);
+    },
+  );
   const { onResume, isResuming } = useComposerResume({
     environmentId,
     routeThreadKey,
@@ -4249,7 +4292,7 @@ export default function ChatView(props: ChatViewProps) {
                                 onChangeActivePendingUserInputCustomAnswer={
                                   onChangeActivePendingUserInputCustomAnswer
                                 }
-                                onProviderModelSelect={onProviderModelSelectStable}
+                                onProviderModelSelect={onProviderModelSelectWithFenceGuard}
                                 onOpenProviderSetup={openProviderSetupStable}
                                 getModelDisabledReason={getModelDisabledReason}
                                 handleRuntimeModeChange={handleRuntimeModeChangeStable}

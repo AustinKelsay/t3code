@@ -26,6 +26,10 @@ import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
+import {
+  canAccessThreadIfConfigured,
+  isCallerPrivateIfConfigured,
+} from "../../../fencing/FencingService.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
@@ -147,15 +151,35 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   ),
   t3_thread_search: McpToolAccess.readsHistory((input) =>
     Effect.gen(function* () {
-      const { caller } = yield* readCaller();
+      const { caller, threads } = yield* readCaller();
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const threadSearch = yield* ThreadSearch.ThreadSearch;
       const { matches } = yield* threadSearch
         .searchThreads({ ...input, projectId: input.projectId ?? caller?.projectId })
         .pipe(Effect.mapError(unavailable));
+      const callerPrivate = yield* isCallerPrivateIfConfigured(scope);
+      let visibleMatches = matches;
+      if (!callerPrivate && matches.length > 0) {
+        const snapshot = yield* threads
+          .getShellSnapshot({
+            location: "active",
+            threadIds: matches.map((match) => match.threadId),
+          })
+          .pipe(Effect.mapError(unavailable));
+        const shellsById = new Map(snapshot.threads.map((shell) => [shell.id, shell]));
+        const allowed: Array<(typeof matches)[number]> = [];
+        for (const match of matches) {
+          const shell = shellsById.get(match.threadId);
+          const candidate = shell ?? { id: match.threadId, projectId: match.projectId };
+          if (yield* canAccessThreadIfConfigured(scope, candidate)) {
+            allowed.push(match);
+          }
+        }
+        visibleMatches = allowed;
+      }
       return {
         currentThreadId: scope.thread?.threadId ?? null,
-        matches: matches.map((match) => ({
+        matches: visibleMatches.map((match) => ({
           ...match,
           link: McpInvocationContext.threadLinkFor(scope, match.threadId, match.title),
         })),

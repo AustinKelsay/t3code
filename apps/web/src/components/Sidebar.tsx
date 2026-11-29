@@ -300,6 +300,13 @@ import {
   SidebarSectionHeader,
   SidebarSectionPlaceholder,
 } from "./sidebar/SidebarListMarkers";
+import {
+  isProjectFencedInSnapshot,
+  readFencingSnapshot,
+  resolveThreadFenceInSnapshot,
+  setProjectFenced,
+  setThreadFenced,
+} from "../state/fencing";
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
@@ -1349,6 +1356,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const api = readLocalApi();
       if (!api) return;
       void (async () => {
+        const fencingSnapshot = readFencingSnapshot(group.environmentId);
+        const isFencedProject = group.memberProjectRefs.some(
+          (ref) =>
+            ref.environmentId === group.environmentId &&
+            isProjectFencedInSnapshot(fencingSnapshot, ref.projectId),
+        );
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             [
@@ -1361,6 +1374,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       : { id: "pin", label: gt`Pin project`, icon: "pin" },
                   ]
                 : []),
+              isFencedProject
+                ? { id: "unfence-project", label: gt`Unfence project`, icon: "lock-open" }
+                : { id: "fence-project", label: gt`Fence project`, icon: "lock" },
               { id: "project-settings", label: gt`Project settings`, icon: "settings" },
             ],
             position,
@@ -1379,6 +1395,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           case "unpin":
             setProjectGroupPinned(group, clicked.value === "pin");
             return;
+          case "fence-project":
+          case "unfence-project": {
+            const nextFenced = clicked.value === "fence-project";
+            for (const ref of group.memberProjectRefs) {
+              await setProjectFenced(ref.environmentId, ref.projectId, nextFenced);
+            }
+            return;
+          }
           case "project-settings":
             openProjectSettings(group);
             return;
@@ -2847,6 +2871,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         const isSettled = settledThreadKeysRef.current.has(threadKey);
         const isSnoozed = snoozedThreadKeysRef.current.has(threadKey);
         const isPinned = thread.pinnedAt != null;
+        const isFenced = resolveThreadFenceInSnapshot(
+          readFencingSnapshot(thread.environmentId),
+          thread,
+        ).fenced;
         const snoozePresets = resolveSnoozePresets(
           new Date(),
           timestampFormat,
@@ -2878,6 +2906,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     }
                   : null,
               isPinned,
+              isFenced,
               isSettled,
               autoSettleEnabled: thread.autoSettleDisabledAt == null,
               isSnoozed,
@@ -2982,6 +3011,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           case "unpin":
             attemptUnpin(threadRef);
+            return;
+          case "fence":
+            void setThreadFenced(threadRef.environmentId, threadRef.threadId, true);
+            return;
+          case "unfence":
+            void setThreadFenced(threadRef.environmentId, threadRef.threadId, false);
             return;
           case "turn-into-project": {
             const result = await turnThreadIntoProject(threadRef);

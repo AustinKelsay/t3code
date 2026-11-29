@@ -50,6 +50,11 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import { newCommandId, readCaller, resolveProjectId, unavailable } from "../../threadAccess.ts";
+import {
+  assertCanAccessProjectIfConfigured,
+  isCallerPrivateIfConfigured,
+  isProjectFencedIfConfigured,
+} from "../../../fencing/FencingService.ts";
 import { ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
@@ -655,17 +660,29 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
   ),
   t3_project_list: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
       const projects = yield* access;
       // Identities are resolved: linked environments find this side's project by repository.
       const page = yield* projects
         .listPage({ cursor: input.cursor ?? 0, limit: input.limit ?? 20 })
         .pipe(Effect.mapError(unavailable));
-      return { ...page, projects: page.projects.map(yield* withSavedProjectSettings) };
+      const callerPrivate = yield* isCallerPrivateIfConfigured(scope);
+      const visibleProjects = callerPrivate
+        ? page.projects
+        : yield* Effect.filter(page.projects, (project) =>
+            isProjectFencedIfConfigured(project.id).pipe(Effect.map((fenced) => !fenced)),
+          );
+      return {
+        ...page,
+        projects: visibleProjects.map(yield* withSavedProjectSettings),
+      };
     }),
   ),
   t3_project_read: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
       const projects = yield* access;
+      yield* assertCanAccessProjectIfConfigured(scope, input.projectId);
       const result = yield* projects.getById(input.projectId).pipe(Effect.mapError(unavailable));
       if (Option.isNone(result))
         return yield* new OrchestratorMcpFailure({

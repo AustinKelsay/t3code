@@ -12,6 +12,8 @@ export type ThreadActionMenuId =
   | "project-settings"
   | "pin"
   | "unpin"
+  | "fence"
+  | "unfence"
   | "settle"
   | "unsettle"
   | "auto-settle"
@@ -108,6 +110,7 @@ export interface ThreadActionMenuState {
     readonly isActive: boolean;
   } | null;
   readonly isPinned: boolean;
+  readonly isFenced?: boolean;
   readonly isSettled: boolean;
   readonly autoSettleEnabled: boolean;
   readonly isSnoozed: boolean;
@@ -192,6 +195,13 @@ export function buildThreadActionMenuItems(
           state.isPinned
             ? { id: "unpin" as const, label: resolve(msg("Unpin thread")), icon: "pin-off" }
             : { id: "pin" as const, label: resolve(msg("Pin thread")), icon: "pin" },
+        ]
+      : []),
+    ...(state.isFenced !== undefined
+      ? [
+          state.isFenced
+            ? { id: "unfence" as const, label: resolve(msg("Unfence thread")), icon: "lock-open" }
+            : { id: "fence" as const, label: resolve(msg("Fence thread")), icon: "lock" },
         ]
       : []),
     ...(state.supports.settlement

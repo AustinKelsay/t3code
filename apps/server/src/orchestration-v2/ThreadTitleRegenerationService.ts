@@ -23,6 +23,10 @@ import * as Schema from "effect/Schema";
 
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import {
+  isProviderPrivateIfConfigured,
+  resolveThreadFenceIfConfigured,
+} from "../fencing/FencingService.ts";
 import type { OrchestratorV2Error } from "./Orchestrator.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import { forkInheritedRunOrdinals, ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
@@ -219,6 +223,15 @@ const make = Effect.gen(function* () {
         yield* serverSettings.getSettings,
         projection.thread.projectId,
       ).settings;
+      const threadFence = yield* resolveThreadFenceIfConfigured(projection.thread);
+      if (threadFence.fenced) {
+        const titleModelIsPrivate = yield* isProviderPrivateIfConfigured(
+          settings.textGenerationModelSelection.instanceId,
+        );
+        if (!titleModelIsPrivate) {
+          return { status: "unchanged" as const };
+        }
+      }
       // Storage cleanup removes worktrees but keeps the path; CLIs cannot spawn in a missing cwd.
       const worktreePath = projection.thread.worktreePath;
       const worktreeExists =
