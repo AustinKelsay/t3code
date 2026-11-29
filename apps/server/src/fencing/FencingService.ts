@@ -555,6 +555,10 @@ const make = Effect.gen(function* () {
 
 export const layer = Layer.effect(FencingService, make);
 
+export const isFencingConfigured = Effect.serviceOption(FencingService).pipe(
+  Effect.map(Option.isSome),
+);
+
 export const assertCanAccessThreadIfConfigured = (
   scope: Pick<McpInvocationScope, "thread" | "client">,
   thread: FencableThread,

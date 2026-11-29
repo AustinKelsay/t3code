@@ -268,10 +268,22 @@ export function useFencingSnapshot(environmentId: EnvironmentId | null): Fencing
     environmentId ? state.loadedEnvs[environmentId] === true : false,
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads sidecar /api/fencing snapshot once per connected environment HTTP base URL
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads sidecar /api/fencing snapshot and retries on transient failure while mounted
   useEffect(() => {
     if (!environmentId || !httpBaseUrl || loaded) return;
-    void refreshFencingSnapshot(environmentId, httpBaseUrl);
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const attemptLoad = () => {
+      void refreshFencingSnapshot(environmentId, httpBaseUrl).then((result) => {
+        if (cancelled || result !== null) return;
+        retryTimer = setTimeout(attemptLoad, FAILED_RETRY_COOLDOWN_MS);
+      });
+    };
+    attemptLoad();
+    return () => {
+      cancelled = true;
+      if (retryTimer !== null) clearTimeout(retryTimer);
+    };
   }, [environmentId, httpBaseUrl, loaded]);
 
   return snapshot ?? EMPTY_FENCING_SNAPSHOT;

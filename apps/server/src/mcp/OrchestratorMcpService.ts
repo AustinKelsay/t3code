@@ -122,6 +122,7 @@ import {
   assertCanAccessProjectIfConfigured,
   assertCanAccessThreadIfConfigured,
   canAccessThreadIfConfigured,
+  FENCED_THREAD_ERROR_MESSAGE,
   isCallerPrivateIfConfigured,
   isProjectFencedIfConfigured,
 } from "../fencing/FencingService.ts";
@@ -2725,14 +2726,14 @@ const make = Effect.gen(function* () {
         const { parent, limits } = yield* loadCaller(scope, ["runs"]);
         const existing = yield* loadScheduledTask(input.scheduledTaskId, limits);
         yield* assertCanAccessProjectIfConfigured(scope, existing.projectId);
-        if (existing.threadId !== null) {
+        if (existing.threadId !== null && !(yield* isCallerPrivateIfConfigured(scope))) {
           const boundShell = yield* threadManagement
             .getThreadShell(existing.threadId)
             .pipe(Effect.orElseSucceed(() => null));
-          yield* assertCanAccessThreadIfConfigured(
-            scope,
-            boundShell ?? { id: existing.threadId, projectId: existing.projectId },
-          );
+          if (boundShell === null) {
+            return yield* failure("capability_denied", FENCED_THREAD_ERROR_MESSAGE);
+          }
+          yield* assertCanAccessThreadIfConfigured(scope, boundShell);
         }
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
         if (
@@ -2812,14 +2813,14 @@ const make = Effect.gen(function* () {
         const { parent, limits } = yield* loadCaller(scope, ["runs"]);
         const existing = yield* loadScheduledTask(input.scheduledTaskId, limits);
         yield* assertCanAccessProjectIfConfigured(scope, existing.projectId);
-        if (existing.threadId !== null) {
+        if (existing.threadId !== null && !(yield* isCallerPrivateIfConfigured(scope))) {
           const boundShell = yield* threadManagement
             .getThreadShell(existing.threadId)
             .pipe(Effect.orElseSucceed(() => null));
-          yield* assertCanAccessThreadIfConfigured(
-            scope,
-            boundShell ?? { id: existing.threadId, projectId: existing.projectId },
-          );
+          if (boundShell === null) {
+            return yield* failure("capability_denied", FENCED_THREAD_ERROR_MESSAGE);
+          }
+          yield* assertCanAccessThreadIfConfigured(scope, boundShell);
         }
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
         yield* scheduledTasks

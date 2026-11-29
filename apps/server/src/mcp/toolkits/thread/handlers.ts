@@ -30,6 +30,7 @@ import {
   assertCanAccessProjectIfConfigured,
   assertCanAccessThreadIfConfigured,
   canAccessThreadIfConfigured,
+  FENCED_THREAD_ERROR_MESSAGE,
   isCallerPrivateIfConfigured,
 } from "../../../fencing/FencingService.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
@@ -131,14 +132,17 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           message: "The scheduled task was not found.",
         });
       yield* assertCanAccessProjectIfConfigured(scope, targetTask.projectId);
-      if (targetTask.threadId !== null) {
+      if (targetTask.threadId !== null && !(yield* isCallerPrivateIfConfigured(scope))) {
         const boundShell = yield* threads
           .getThreadShell(targetTask.threadId)
           .pipe(Effect.orElseSucceed(() => null));
-        yield* assertCanAccessThreadIfConfigured(
-          scope,
-          boundShell ?? { id: targetTask.threadId, projectId: targetTask.projectId },
-        );
+        if (boundShell === null) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: FENCED_THREAD_ERROR_MESSAGE,
+          });
+        }
+        yield* assertCanAccessThreadIfConfigured(scope, boundShell);
       }
       const { task, threadId } = yield* scheduler
         .runNow({ id: input.taskId })

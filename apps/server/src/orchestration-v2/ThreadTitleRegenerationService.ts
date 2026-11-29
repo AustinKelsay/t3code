@@ -24,6 +24,7 @@ import * as Schema from "effect/Schema";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import {
+  isFencingConfigured,
   isProviderPrivateIfConfigured,
   RequirePrivateTextGeneration,
   resolveThreadFenceIfConfigured,
@@ -151,10 +152,14 @@ const make = Effect.gen(function* () {
       seen.add(threadId);
       const source = yield* messagesThroughRun(threadId, runId, current.createdAt);
       if (source === undefined) break;
+      const fencingEnabled = yield* isFencingConfigured;
       const sourceShell = yield* threads
         .getThreadShell(threadId)
         .pipe(Effect.orElseSucceed(() => null));
-      if ((yield* resolveThreadFenceIfConfigured(sourceShell ?? source.thread)).fenced) {
+      if (
+        (fencingEnabled && sourceShell === null) ||
+        (sourceShell !== null && (yield* resolveThreadFenceIfConfigured(sourceShell)).fenced)
+      ) {
         inheritedFenced = true;
       }
       history.push(source.messages);
@@ -231,10 +236,14 @@ const make = Effect.gen(function* () {
         yield* serverSettings.getSettings,
         projection.thread.projectId,
       ).settings;
+      const fencingEnabled = yield* isFencingConfigured;
       const threadShell = yield* threads
         .getThreadShell(projection.thread.id)
         .pipe(Effect.orElseSucceed(() => null));
-      const threadFence = yield* resolveThreadFenceIfConfigured(threadShell ?? projection.thread);
+      const threadFence =
+        fencingEnabled && threadShell === null
+          ? { fenced: true as const, reason: "corrupt" as const }
+          : yield* resolveThreadFenceIfConfigured(threadShell ?? projection.thread);
       const requiresPrivateTitle = threadFence.fenced || inherited?.fenced === true;
       if (requiresPrivateTitle) {
         const titleModelIsPrivate = yield* isProviderPrivateIfConfigured(
