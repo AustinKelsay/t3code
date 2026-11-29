@@ -161,8 +161,9 @@ fi
 # Build macOS arm64 standalone CLI archive (for mac-mini)
 MAC_ARCHIVE="$REPO_ROOT/release/t3-${VERSION}-p3code-darwin-arm64.tar.gz"
 if [[ " $HOSTS " == *" mac-mini "* ]]; then
-  echo "==> Building macOS arm64 CLI archive ($MAC_ARCHIVE)..."
-  node scripts/build-cli-archive.ts --platform darwin --arch arm64 --version "${VERSION}-p3code" --output-dir release
+  echo "==> Building macOS arm64 standalone executable + CLI archive ($MAC_ARCHIVE)..."
+  (cd "$REPO_ROOT/apps/server" && node scripts/cli.ts build-exe --target darwin-arm64)
+  node scripts/build-cli-archive.ts --platform mac --arch arm64 --version "${VERSION}-p3code" --output-dir release
 fi
 
 # Cross-build Linux x64 standalone executable + clean web client tarball (for Linux hosts)
