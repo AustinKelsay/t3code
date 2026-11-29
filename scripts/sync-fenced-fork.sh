@@ -25,6 +25,7 @@ DEFAULT_HOSTS="mac-mini plebdev-ultra beelink tower"
 DO_SYNC=1
 BUILD_DMG=0
 DO_DEPLOY=0
+SKIP_BUILD=0
 INSTALL_LOCAL_ONLY=0
 PUSH_ORIGIN=0
 HOSTS="$DEFAULT_HOSTS"
@@ -32,6 +33,7 @@ HOSTS="$DEFAULT_HOSTS"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --no-sync) DO_SYNC=0 ;;
+    --skip-build) SKIP_BUILD=1 ;;
     --dmg) BUILD_DMG=1 ;;
     --deploy)
       DO_DEPLOY=1
@@ -127,25 +129,28 @@ fi
 
 ensure_sea_node
 VERSION="$(node -p "require('./apps/server/package.json').version")"
-echo "==> Building P3 Code v${VERSION} at $(git rev-parse --short HEAD)..."
-
-echo "==> Running fencing + update guardrail test suites..."
-vp test run \
-  apps/server/src/fencing/FencingService.test.ts \
-  apps/web/src/state/fencing.test.ts \
-  apps/server/src/policy/managedUpdates.test.ts \
-  apps/desktop/src/updates/DesktopUpdates.test.ts
-
-echo "==> Building desktop, server, and web bundles..."
-vp run build:desktop
-
-rm -rf apps/server/dist/client
-cp -R apps/web/dist apps/server/dist/client
-
 DMG_PATH="$REPO_ROOT/release/P3-Code-${VERSION}-arm64.dmg"
-if [[ "$BUILD_DMG" -eq 1 ]]; then
-  echo "==> Building macOS arm64 DMG ($DMG_PATH)..."
-  node scripts/build-desktop-artifact.ts --platform mac --target dmg --arch arm64 --output-dir release --skip-build
+
+if [[ "$SKIP_BUILD" -eq 0 ]]; then
+  echo "==> Building P3 Code v${VERSION} at $(git rev-parse --short HEAD)..."
+
+  echo "==> Running fencing + update guardrail test suites..."
+  vp test run \
+    apps/server/src/fencing/FencingService.test.ts \
+    apps/web/src/state/fencing.test.ts \
+    apps/server/src/policy/managedUpdates.test.ts \
+    apps/desktop/src/updates/DesktopUpdates.test.ts
+
+  echo "==> Building desktop, server, and web bundles..."
+  vp run build:desktop
+
+  rm -rf apps/server/dist/client
+  cp -R apps/web/dist apps/server/dist/client
+
+  if [[ "$BUILD_DMG" -eq 1 ]]; then
+    echo "==> Building macOS arm64 DMG ($DMG_PATH)..."
+    node scripts/build-desktop-artifact.ts --platform mac --target dmg --arch arm64 --output-dir release --skip-build
+  fi
 fi
 
 if [[ "$PUSH_ORIGIN" -eq 1 ]]; then
@@ -160,7 +165,7 @@ fi
 
 # Build macOS arm64 standalone CLI archive (for mac-mini)
 MAC_ARCHIVE="$REPO_ROOT/release/t3-${VERSION}-p3code-darwin-arm64.tar.gz"
-if [[ " $HOSTS " == *" mac-mini "* ]]; then
+if [[ "$SKIP_BUILD" -eq 0 && " $HOSTS " == *" mac-mini "* ]]; then
   echo "==> Building macOS arm64 standalone executable + CLI archive ($MAC_ARCHIVE)..."
   MAC_RESMON="$REPO_ROOT/native/resource-monitor/target/aarch64-apple-darwin/release/t3-resource-monitor"
   if [[ ! -x "$MAC_RESMON" ]]; then
@@ -193,8 +198,10 @@ cleanup_tmp() {
 trap cleanup_tmp EXIT
 
 if [[ "$NEED_LINUX" -eq 1 ]]; then
-  echo "==> Cross-building Linux x64 standalone executable..."
-  (cd "$REPO_ROOT/apps/server" && node scripts/cli.ts build-exe --target linux-x64)
+  if [[ "$SKIP_BUILD" -eq 0 || ! -x "$LINUX_BIN" ]]; then
+    echo "==> Cross-building Linux x64 standalone executable..."
+    (cd "$REPO_ROOT/apps/server" && node scripts/cli.ts build-exe --target linux-x64)
+  fi
   echo "==> Packing web client bundle..."
   COPYFILE_DISABLE=1 tar -czf "$CLIENT_TAR" -C "$REPO_ROOT/apps/server/dist" client
 fi
@@ -226,7 +233,10 @@ tar -xzf ~/.cache/p3code/t3-darwin-arm64.tar.gz --strip-components=1 -C "$TMP_DI
 printf "%s\n" "$VERSION" > "$TMP_DIR/.install-complete"
 
 launchctl bootout "gui/$UID_NUM/com.t3tools.t3code.service" 2>/dev/null || true
-sleep 1
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  launchctl print "gui/$UID_NUM/com.t3tools.t3code.service" >/dev/null 2>&1 || break
+  sleep 1
+done
 
 rm -rf "$DEST.old"
 [ -d "$DEST" ] && mv "$DEST" "$DEST.old"
@@ -248,7 +258,7 @@ chmod 755 "$BIN"
 
 rm -f "$HOME/.t3/runtime/.service-stopping" ~/.cache/p3code/t3-darwin-arm64.tar.gz
 
-launchctl bootstrap "gui/$UID_NUM" "$PLIST"
+launchctl bootstrap "gui/$UID_NUM" "$PLIST" 2>/dev/null || true
 launchctl kickstart -k "gui/$UID_NUM/com.t3tools.t3code.service"
 
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
