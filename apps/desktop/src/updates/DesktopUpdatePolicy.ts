@@ -29,6 +29,16 @@ export class DesktopUpdatePolicy extends Context.Service<DesktopUpdatePolicy, Up
   "@t3tools/desktop/updates/DesktopUpdatePolicy",
 ) {}
 
+const P3CODE_ALLOW_UPSTREAM_UPDATES_ENV = "P3CODE_ALLOW_UPSTREAM_UPDATES";
+
+const p3CodeUpdateGuardrailPolicy: UpdatePolicy = {
+  mode: "off",
+  feedUrl: undefined,
+  allowNightly: false,
+  message:
+    "Upstream auto-updates are disabled in P3 Code so your fenced fork is not overwritten. Update via scripts/sync-fenced-fork.sh.",
+};
+
 export const unmanagedUpdatePolicy: UpdatePolicy = {
   mode: "auto",
   feedUrl: undefined,
@@ -36,9 +46,17 @@ export const unmanagedUpdatePolicy: UpdatePolicy = {
   message: null,
 };
 
-function resolveUpdatePolicy(document: ManagedPolicyDocument | undefined): UpdatePolicy {
+function resolveUpdatePolicy(
+  document: ManagedPolicyDocument | undefined,
+  allowUpstreamUpdates = process.env[P3CODE_ALLOW_UPSTREAM_UPDATES_ENV] === "1",
+): UpdatePolicy {
   const updates = document?.limits?.updates;
-  if (document === undefined || updates === undefined) return unmanagedUpdatePolicy;
+  if (document === undefined || updates === undefined) {
+    return allowUpstreamUpdates ? unmanagedUpdatePolicy : p3CodeUpdateGuardrailPolicy;
+  }
+  if (updates.feedUrl === undefined && updates.mode !== "off" && !allowUpstreamUpdates) {
+    return p3CodeUpdateGuardrailPolicy;
+  }
   return {
     mode: updates.mode,
     feedUrl: updates.feedUrl,

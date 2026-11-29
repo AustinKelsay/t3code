@@ -32,7 +32,12 @@ import * as DesktopAppUpdate from "../desktopUpdate/DesktopAppUpdate.ts";
 import * as DesktopUpdateMarker from "../desktopUpdate/DesktopUpdateMarker.ts";
 import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
-import { managedUpdateMirror, managedUpdateRefusal } from "../policy/managedUpdates.ts";
+import {
+  managedUpdateMirror,
+  managedUpdateRefusal,
+  P3CODE_ALLOW_UPSTREAM_UPDATES_ENV,
+  upstreamUpdateGuardrailRefusal,
+} from "../policy/managedUpdates.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import {
   ensurePinnedRuntimeInstalled,
@@ -143,8 +148,10 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
   const arch = yield* HostProcess.Architecture;
+  const environment = yield* HostProcess.Environment;
   const httpClient = yield* HttpClient.HttpClient;
   const mirror = managedUpdateMirror(policy.document);
+  const allowUpstreamUpdates = environment[P3CODE_ALLOW_UPSTREAM_UPDATES_ENV] === "1";
   const releaseBaseUrl =
     mirror?.feedUrl ??
     Option.getOrUndefined(yield* Config.String(CLI_RELEASE_BASE_URL_ENV).pipe(Config.option));
@@ -172,10 +179,15 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
   const update: ServerSelfUpdate["Service"]["update"] = Effect.fn(
     "cloud.server_self_update.update",
   )(function* (input, reportProgress = () => Effect.void, onHandoffAccepted = () => Effect.void) {
-    const policyRefusal = managedUpdateRefusal(
-      policy.document,
-      capability === "boot-service" ? cliReleaseChannelOf(input.targetVersion.trim()) : undefined,
-    );
+    const policyRefusal =
+      managedUpdateRefusal(
+        policy.document,
+        capability === "boot-service" ? cliReleaseChannelOf(input.targetVersion.trim()) : undefined,
+      ) ??
+      upstreamUpdateGuardrailRefusal({
+        document: policy.document,
+        allowUpstreamUpdates,
+      });
     if (policyRefusal !== undefined) {
       return yield* failWith(policyRefusal);
     }

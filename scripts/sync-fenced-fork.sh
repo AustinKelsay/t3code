@@ -2,68 +2,150 @@
 set -euo pipefail
 
 # Sync feat/fenced-threads onto latest upstream/main (pingdotgg/t3code),
-# run fencing regression tests, and rebuild.
+# run fencing + update-guardrail tests, build P3 Code artifacts, and
+# optionally deploy across the entire Tailnet fleet.
 #
 # Usage:
-#   ./scripts/sync-fenced-fork.sh          # rebase, test, and build desktop bundle
-#   ./scripts/sync-fenced-fork.sh --dmg    # rebase, test, and build macOS arm64 DMG
-#   ./scripts/sync-fenced-fork.sh --push   # also force-with-lease push feat/fenced-threads to origin
+#   ./scripts/sync-fenced-fork.sh                  # rebase, test, build desktop bundle
+#   ./scripts/sync-fenced-fork.sh --dmg            # also build macOS arm64 DMG
+#   ./scripts/sync-fenced-fork.sh --deploy         # rebase, test, build macOS+Linux, deploy fleet
+#   ./scripts/sync-fenced-fork.sh --no-sync --deploy
+#                                                  # skip git rebase; build + deploy current HEAD
+#   ./scripts/sync-fenced-fork.sh --install-local  # install latest built DMG into /Applications/P3 Code.app
+#   ./scripts/sync-fenced-fork.sh --push           # force-with-lease push feat/fenced-threads to origin
+#   ./scripts/sync-fenced-fork.sh --hosts "mac-mini beelink" --no-sync --deploy
+#                                                  # deploy to a subset of hosts
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BRANCH="feat/fenced-threads"
-BUILD_DMG=0
-PUSH_ORIGIN=0
+NODE_SEA_VERSION="26.13.1"
+NODE_SEA_DIR="$HOME/.cache/p3code-node/node-v${NODE_SEA_VERSION}-darwin-arm64"
+DEFAULT_HOSTS="mac-mini plebdev-ultra beelink tower"
 
-for arg in "$@"; do
-  case "$arg" in
+DO_SYNC=1
+BUILD_DMG=0
+DO_DEPLOY=0
+INSTALL_LOCAL_ONLY=0
+PUSH_ORIGIN=0
+HOSTS="$DEFAULT_HOSTS"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --no-sync) DO_SYNC=0 ;;
     --dmg) BUILD_DMG=1 ;;
+    --deploy)
+      DO_DEPLOY=1
+      BUILD_DMG=1
+      ;;
+    --install-local) INSTALL_LOCAL_ONLY=1 ;;
     --push) PUSH_ORIGIN=1 ;;
+    --hosts)
+      shift
+      HOSTS="${1:-}"
+      if [[ -z "$HOSTS" ]]; then
+        echo "--hosts requires a non-empty value" >&2
+        exit 1
+      fi
+      ;;
     -h|--help)
-      sed -n '3,10p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '4,17p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
-      echo "Unknown option: $arg" >&2
+      echo "Unknown option: $1" >&2
       exit 1
       ;;
   esac
+  shift
 done
 
 cd "$REPO_ROOT"
 
-if [[ -n "$(git status --porcelain)" ]]; then
-  echo "Working tree is dirty. Commit or stash changes before syncing." >&2
-  exit 1
+ensure_sea_node() {
+  if [[ ! -x "$NODE_SEA_DIR/bin/node" ]]; then
+    echo "==> Downloading official Node v${NODE_SEA_VERSION} (with SEA enabled)..."
+    mkdir -p "$(dirname "$NODE_SEA_DIR")"
+    local tmp_tar="/tmp/node-v${NODE_SEA_VERSION}-darwin-arm64.tar.gz"
+    curl -fsSL "https://nodejs.org/dist/v${NODE_SEA_VERSION}/node-v${NODE_SEA_VERSION}-darwin-arm64.tar.gz" -o "$tmp_tar"
+    tar -xzf "$tmp_tar" -C "$(dirname "$NODE_SEA_DIR")"
+    rm -f "$tmp_tar"
+  fi
+  export PATH="$REPO_ROOT/node_modules/.bin:$NODE_SEA_DIR/bin:$PATH"
+}
+
+install_local_app() {
+  local dmg="$1"
+  if [[ ! -f "$dmg" ]]; then
+    echo "DMG not found: $dmg" >&2
+    exit 1
+  fi
+  if pgrep -f "/Applications/P3 Code.app/Contents/MacOS/P3 Code" >/dev/null 2>&1; then
+    echo "==> P3 Code.app is currently running locally; skipping live overwrite of /Applications/P3 Code.app."
+    echo "    Quit P3 Code.app, then run:"
+    echo "      $REPO_ROOT/scripts/sync-fenced-fork.sh --install-local"
+    return 0
+  fi
+  echo "==> Installing /Applications/P3 Code.app from $dmg..."
+  local mnt="/tmp/p3code-dmg-install-$$"
+  mkdir -p "$mnt"
+  hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg" >/dev/null
+  trap 'hdiutil detach "'"$mnt"'" -quiet >/dev/null 2>&1 || true; rmdir "'"$mnt"'" 2>/dev/null || true' RETURN
+  rm -rf "/Applications/P3 Code.app"
+  cp -R "$mnt/P3 Code.app" "/Applications/P3 Code.app"
+  echo "    Installed /Applications/P3 Code.app"
+}
+
+if [[ "$INSTALL_LOCAL_ONLY" -eq 1 ]]; then
+  VERSION="$(node -p "require('./apps/server/package.json').version")"
+  install_local_app "$REPO_ROOT/release/P3-Code-${VERSION}-arm64.dmg"
+  exit 0
 fi
 
-echo "==> Fetching upstream (pingdotgg/t3code)..."
-git fetch upstream main
+if [[ "$DO_SYNC" -eq 1 ]]; then
+  if [[ -n "$(git status --porcelain)" ]]; then
+    echo "Working tree is dirty. Commit or stash changes before syncing (or pass --no-sync)." >&2
+    exit 1
+  fi
 
-echo "==> Checking out $BRANCH..."
-git checkout "$BRANCH"
+  echo "==> Fetching upstream (pingdotgg/t3code)..."
+  git fetch upstream main
 
-BEFORE_LOCK_SHA="$(git rev-parse HEAD:pnpm-lock.yaml 2>/dev/null || true)"
+  echo "==> Checking out $BRANCH..."
+  git checkout "$BRANCH"
 
-echo "==> Rebasing $BRANCH onto upstream/main..."
-git rebase upstream/main
+  BEFORE_LOCK_SHA="$(git rev-parse HEAD:pnpm-lock.yaml 2>/dev/null || true)"
 
-AFTER_LOCK_SHA="$(git rev-parse HEAD:pnpm-lock.yaml 2>/dev/null || true)"
-if [[ "$BEFORE_LOCK_SHA" != "$AFTER_LOCK_SHA" ]]; then
-  echo "==> pnpm-lock.yaml changed; running pnpm install..."
-  pnpm install
+  echo "==> Rebasing $BRANCH onto upstream/main..."
+  git rebase upstream/main
+
+  AFTER_LOCK_SHA="$(git rev-parse HEAD:pnpm-lock.yaml 2>/dev/null || true)"
+  if [[ "$BEFORE_LOCK_SHA" != "$AFTER_LOCK_SHA" ]]; then
+    echo "==> pnpm-lock.yaml changed; running pnpm install..."
+    pnpm install
+  fi
 fi
 
-echo "==> Running fencing test suites..."
-pnpm exec vp test run \
+ensure_sea_node
+VERSION="$(node -p "require('./apps/server/package.json').version")"
+echo "==> Building P3 Code v${VERSION} at $(git rev-parse --short HEAD)..."
+
+echo "==> Running fencing + update guardrail test suites..."
+vp test run \
   apps/server/src/fencing/FencingService.test.ts \
-  apps/web/src/state/fencing.test.ts
+  apps/web/src/state/fencing.test.ts \
+  apps/server/src/policy/managedUpdates.test.ts \
+  apps/desktop/src/updates/DesktopUpdates.test.ts
 
+echo "==> Building desktop, server, and web bundles..."
+vp run build:desktop
+
+rm -rf apps/server/dist/client
+cp -R apps/web/dist apps/server/dist/client
+
+DMG_PATH="$REPO_ROOT/release/P3-Code-${VERSION}-arm64.dmg"
 if [[ "$BUILD_DMG" -eq 1 ]]; then
-  echo "==> Building standalone macOS arm64 DMG..."
-  pnpm dist:desktop:dmg:arm64
-else
-  echo "==> Building desktop bundle..."
-  pnpm build:desktop
+  echo "==> Building macOS arm64 DMG ($DMG_PATH)..."
+  node scripts/build-desktop-artifact.ts --platform mac --target dmg --arch arm64 --output-dir release --skip-build
 fi
 
 if [[ "$PUSH_ORIGIN" -eq 1 ]]; then
@@ -71,4 +153,267 @@ if [[ "$PUSH_ORIGIN" -eq 1 ]]; then
   git push --force-with-lease -u origin "$BRANCH"
 fi
 
-echo "==> Sync complete at $(git rev-parse --short HEAD)."
+if [[ "$DO_DEPLOY" -eq 0 ]]; then
+  echo "==> Done at $(git rev-parse --short HEAD)."
+  exit 0
+fi
+
+# Build macOS arm64 standalone CLI archive (for mac-mini)
+MAC_ARCHIVE="$REPO_ROOT/release/t3-${VERSION}-p3code-darwin-arm64.tar.gz"
+if [[ " $HOSTS " == *" mac-mini "* ]]; then
+  echo "==> Building macOS arm64 CLI archive ($MAC_ARCHIVE)..."
+  node scripts/build-cli-archive.ts --platform darwin --arch arm64 --version "${VERSION}-p3code" --output-dir release
+fi
+
+# Cross-build Linux x64 standalone executable + clean web client tarball (for Linux hosts)
+NEED_LINUX=0
+for h in $HOSTS; do
+  if [[ "$h" != "mac-mini" ]]; then
+    NEED_LINUX=1
+    break
+  fi
+done
+
+CLIENT_TAR="/tmp/p3code-client-$$.tar.gz"
+LINUX_BIN="$REPO_ROOT/apps/server/dist-exe/t3-linux-x64"
+cleanup_tmp() {
+  rm -f "$CLIENT_TAR"
+}
+trap cleanup_tmp EXIT
+
+if [[ "$NEED_LINUX" -eq 1 ]]; then
+  echo "==> Cross-building Linux x64 standalone executable..."
+  (cd "$REPO_ROOT/apps/server" && node scripts/cli.ts build-exe --target linux-x64)
+  echo "==> Packing web client bundle..."
+  COPYFILE_DISABLE=1 tar -czf "$CLIENT_TAR" -C "$REPO_ROOT/apps/server/dist" client
+fi
+
+deploy_mac_mini() {
+  echo "==> Deploying to mac-mini..."
+  local mnt="/tmp/p3code-dmg-macmini-$$"
+  mkdir -p "$mnt"
+  hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$DMG_PATH" >/dev/null
+  rsync -az --delete "$mnt/P3 Code.app/" "mac-mini:'/Applications/P3 Code.app/'"
+  hdiutil detach "$mnt" -quiet >/dev/null 2>&1 || true
+  rmdir "$mnt" 2>/dev/null || true
+
+  ssh mac-mini "mkdir -p ~/.cache/p3code"
+  scp "$MAC_ARCHIVE" "mac-mini:~/.cache/p3code/t3-darwin-arm64.tar.gz"
+  ssh mac-mini "VERSION='$VERSION' bash -s" <<'REMOTE'
+set -euo pipefail
+VERS_DIR="$HOME/.t3/runtime/versions"
+DEST="$VERS_DIR/$VERSION"
+TMP_DIR="$VERS_DIR/.staging-$VERSION-$$"
+PLIST="$HOME/Library/LaunchAgents/com.t3tools.t3code.service.plist"
+STATE="$HOME/.t3/runtime/service-state.json"
+BIN="$HOME/.local/bin/t3"
+UID_NUM=$(id -u)
+
+rm -rf "$TMP_DIR"
+mkdir -p "$TMP_DIR"
+tar -xzf ~/.cache/p3code/t3-darwin-arm64.tar.gz --strip-components=1 -C "$TMP_DIR"
+printf "%s\n" "$VERSION" > "$TMP_DIR/.install-complete"
+
+launchctl bootout "gui/$UID_NUM/com.t3tools.t3code.service" 2>/dev/null || true
+sleep 1
+
+rm -rf "$DEST.old"
+[ -d "$DEST" ] && mv "$DEST" "$DEST.old"
+mv "$TMP_DIR" "$DEST"
+rm -rf "$DEST.old"
+
+[ -f "$PLIST.pre-p3code.bak" ] || cp -a "$PLIST" "$PLIST.pre-p3code.bak"
+sed -E "s|runtime/versions/[^/<]+/t3|runtime/versions/$VERSION/t3|g" "$PLIST" > "$PLIST.tmp"
+mv "$PLIST.tmp" "$PLIST"
+plutil -lint "$PLIST" >/dev/null
+
+[ -f "$STATE.pre-p3code.bak" ] || cp -a "$STATE" "$STATE.pre-p3code.bak"
+printf '{"protocol":4,"activeVersion":"%s"}\n' "$VERSION" > "$STATE"
+chmod 600 "$STATE"
+
+[ -f "$BIN.pre-p3code.bak" ] || cp -a "$BIN" "$BIN.pre-p3code.bak"
+printf "#!/bin/sh\nexec '%s/t3' \"\$@\"\n" "$DEST" > "$BIN"
+chmod 755 "$BIN"
+
+rm -f "$HOME/.t3/runtime/.service-stopping" ~/.cache/p3code/t3-darwin-arm64.tar.gz
+
+launchctl bootstrap "gui/$UID_NUM" "$PLIST"
+launchctl kickstart -k "gui/$UID_NUM/com.t3tools.t3code.service"
+
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  if [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 http://127.0.0.1:3773/api/fencing || true)" = "401" ]; then
+    break
+  fi
+  sleep 1
+done
+
+CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:3773/api/fencing)
+TITLE=$(curl -s --max-time 5 http://127.0.0.1:3773/ | grep -o '<title>[^<]*</title>' | head -n 1 || true)
+echo "    mac-mini verified: fencing_http=$CODE web_title=$TITLE"
+[ "$CODE" = "401" ]
+REMOTE
+}
+
+deploy_plebdev_ultra() {
+  echo "==> Deploying to plebdev-ultra..."
+  ssh plebdev-ultra "mkdir -p ~/.cache/p3code"
+  scp "$LINUX_BIN" "plebdev-ultra:~/.cache/p3code/t3-linux-x64"
+  scp "$CLIENT_TAR" "plebdev-ultra:~/.cache/p3code/client.tar.gz"
+  ssh plebdev-ultra "VERSION='$VERSION' bash -s" <<'REMOTE'
+set -euo pipefail
+VERS_DIR="$HOME/.t3/runtime/versions"
+DEST="$VERS_DIR/$VERSION"
+TMP_DIR="$VERS_DIR/.staging-$VERSION-$$"
+UNIT="$HOME/.config/systemd/user/t3code.service"
+STATE="$HOME/.t3/runtime/service-state.json"
+BIN="$HOME/.local/bin/t3"
+
+# Pick an existing runtime to carry over native deps (lib/, node_modules/, resource-monitor/)
+BASE_DIR="$DEST"
+if [ ! -d "$BASE_DIR/node_modules" ]; then
+  BASE_DIR=$(ls -dt "$VERS_DIR"/* 2>/dev/null | head -n 1)
+fi
+if [ -z "${BASE_DIR:-}" ] || [ ! -d "$BASE_DIR/node_modules" ]; then
+  echo "No existing runtime base found in $VERS_DIR on plebdev-ultra" >&2
+  exit 1
+fi
+
+rm -rf "$TMP_DIR"
+mkdir -p "$TMP_DIR"
+for item in lib node_modules resource-monitor; do
+  [ -e "$BASE_DIR/$item" ] && cp -a "$BASE_DIR/$item" "$TMP_DIR/$item"
+done
+mv ~/.cache/p3code/t3-linux-x64 "$TMP_DIR/t3"
+chmod 755 "$TMP_DIR/t3"
+mkdir -p "$TMP_DIR/client"
+tar -xzf ~/.cache/p3code/client.tar.gz --strip-components=1 -C "$TMP_DIR/client"
+rm -f ~/.cache/p3code/client.tar.gz
+printf "%s\n" "$VERSION" > "$TMP_DIR/.install-complete"
+
+"$TMP_DIR/t3" --version
+
+systemctl --user stop t3code.service || true
+rm -rf "$DEST.old"
+[ -d "$DEST" ] && mv "$DEST" "$DEST.old"
+mv "$TMP_DIR" "$DEST"
+rm -rf "$DEST.old"
+
+[ -f "$UNIT.pre-p3code.bak" ] || cp -a "$UNIT" "$UNIT.pre-p3code.bak"
+sed -E "s|runtime/versions/[^/]+/t3|runtime/versions/$VERSION/t3|g" "$UNIT" > "$UNIT.tmp"
+mv "$UNIT.tmp" "$UNIT"
+
+[ -f "$STATE.pre-p3code.bak" ] || cp -a "$STATE" "$STATE.pre-p3code.bak"
+printf '{"protocol":4,"activeVersion":"%s"}\n' "$VERSION" > "$STATE"
+chmod 600 "$STATE"
+
+[ -f "$BIN.pre-p3code.bak" ] || cp -a "$BIN" "$BIN.pre-p3code.bak"
+printf "#!/bin/sh\nexec '%s/t3' \"\$@\"\n" "$DEST" > "$BIN"
+chmod 755 "$BIN"
+
+rm -f "$HOME/.t3/runtime/.service-stopping"
+systemctl --user daemon-reload
+systemctl --user reset-failed t3code.service 2>/dev/null || true
+systemctl --user start t3code.service
+
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  if [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 http://127.0.0.1:3773/api/fencing || true)" = "401" ]; then
+    break
+  fi
+  sleep 1
+done
+
+CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:3773/api/fencing)
+TITLE=$(curl -s --max-time 5 http://127.0.0.1:3773/ | grep -o '<title>[^<]*</title>' | head -n 1 || true)
+echo "    plebdev-ultra verified: fencing_http=$CODE web_title=$TITLE"
+[ "$CODE" = "401" ]
+REMOTE
+}
+
+deploy_nixos_host() {
+  local host="$1"
+  echo "==> Deploying to $host (NixOS)..."
+  ssh "$host" "mkdir -p ~/.cache/p3code ~/.local/share/p3-code"
+  scp "$LINUX_BIN" "${host}:~/.cache/p3code/t3-linux-x64"
+  scp "$CLIENT_TAR" "${host}:~/.cache/p3code/client.tar.gz"
+  ssh "$host" "VERSION='$VERSION' HOST_NAME='$host' bash -s" <<'REMOTE'
+set -euo pipefail
+ROOT="$HOME/.local/share/p3-code"
+DEST="$ROOT/${VERSION}-p3code-linux-x64"
+TMP_DIR="$ROOT/.staging-${VERSION}-$$"
+PE=$(ls -d /nix/store/*patchelf*/bin/patchelf | head -n 1)
+
+# Pick an existing patched runtime on this host for native deps + NixOS interpreter/rpath
+BASE_DIR="$DEST"
+if [ ! -x "$BASE_DIR/t3" ]; then
+  BASE_DIR=$(ls -dt "$ROOT"/*-p3code-linux-x64 "$HOME/.local/share/t3-nightly"/*/*-linux-x64 2>/dev/null | head -n 1)
+fi
+if [ -z "${BASE_DIR:-}" ] || [ ! -x "$BASE_DIR/t3" ]; then
+  echo "No existing patched Linux runtime found on $HOST_NAME" >&2
+  exit 1
+fi
+
+INTERP=$("$PE" --print-interpreter "$BASE_DIR/t3")
+RPATH=$("$PE" --print-rpath "$BASE_DIR/t3")
+
+rm -rf "$TMP_DIR"
+mkdir -p "$TMP_DIR"
+for item in lib node_modules resource-monitor; do
+  [ -e "$BASE_DIR/$item" ] && cp -a "$BASE_DIR/$item" "$TMP_DIR/$item"
+done
+mv ~/.cache/p3code/t3-linux-x64 "$TMP_DIR/t3"
+chmod 755 "$TMP_DIR/t3"
+"$PE" --set-interpreter "$INTERP" --set-rpath "$RPATH" "$TMP_DIR/t3"
+
+mkdir -p "$TMP_DIR/client"
+tar -xzf ~/.cache/p3code/client.tar.gz --strip-components=1 -C "$TMP_DIR/client"
+rm -f ~/.cache/p3code/client.tar.gz
+
+# Smoke-test before touching the live runtime or systemd
+"$TMP_DIR/t3" --version
+
+rm -rf "$DEST.old"
+[ -d "$DEST" ] && mv "$DEST" "$DEST.old"
+mv "$TMP_DIR" "$DEST"
+rm -rf "$DEST.old"
+
+CONF="$HOME/.config/systemd/user/t3-development.service.d/nightly.conf"
+[ -f "$CONF.pre-p3code.bak" ] || cp -a "$CONF" "$CONF.pre-p3code.bak"
+cat > "$CONF" <<EOF
+# P3 Code ${VERSION} (feat/fenced-threads). Restore nightly.conf.pre-p3code.bak + daemon-reload to roll back.
+[Service]
+ExecStart=
+ExecStart=$DEST/t3 serve --mode desktop --host 127.0.0.1 --port 3773 --base-dir %h/.t3 --no-browser
+EOF
+
+systemctl --user daemon-reload
+systemctl --user restart t3-development.service
+
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  if [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 http://127.0.0.1:3773/api/fencing || true)" = "401" ]; then
+    break
+  fi
+  sleep 1
+done
+
+CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:3773/api/fencing)
+TITLE=$(curl -s --max-time 5 http://127.0.0.1:3773/ | grep -o '<title>[^<]*</title>' | head -n 1 || true)
+echo "    $HOST_NAME verified: fencing_http=$CODE web_title=$TITLE"
+[ "$CODE" = "401" ]
+REMOTE
+}
+
+for h in $HOSTS; do
+  case "$h" in
+    mac-mini) deploy_mac_mini ;;
+    plebdev-ultra) deploy_plebdev_ultra ;;
+    beelink|tower) deploy_nixos_host "$h" ;;
+    *)
+      echo "Unknown host in --hosts: $h" >&2
+      exit 1
+      ;;
+  esac
+done
+
+install_local_app "$DMG_PATH"
+
+echo "==> Fleet sync & deploy complete at $(git rev-parse --short HEAD)."

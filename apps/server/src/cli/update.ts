@@ -52,7 +52,12 @@ import {
 } from "../cloud/serviceProtocol.ts";
 import { runStagedServicePreflight } from "../cloud/servicePreflight.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
-import { managedUpdateMirror, managedUpdateRefusal } from "../policy/managedUpdates.ts";
+import {
+  managedUpdateMirror,
+  managedUpdateRefusal,
+  P3CODE_ALLOW_UPSTREAM_UPDATES_ENV,
+  upstreamUpdateGuardrailRefusal,
+} from "../policy/managedUpdates.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
@@ -445,10 +450,15 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
 
   const currentVersion = packageJson.version;
   const channel = input.channel ?? cliReleaseChannelOf(currentVersion);
-  const refusal = managedUpdateRefusal(
-    policy.document,
-    input.requestedVersion === undefined ? channel : cliReleaseChannelOf(input.requestedVersion),
-  );
+  const refusal =
+    managedUpdateRefusal(
+      policy.document,
+      input.requestedVersion === undefined ? channel : cliReleaseChannelOf(input.requestedVersion),
+    ) ??
+    upstreamUpdateGuardrailRefusal({
+      document: policy.document,
+      allowUpstreamUpdates: environment[P3CODE_ALLOW_UPSTREAM_UPDATES_ENV] === "1",
+    });
   if (refusal !== undefined) {
     return yield* new CliUpdateError({ reason: refusal });
   }
