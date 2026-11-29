@@ -162,6 +162,16 @@ fi
 MAC_ARCHIVE="$REPO_ROOT/release/t3-${VERSION}-p3code-darwin-arm64.tar.gz"
 if [[ " $HOSTS " == *" mac-mini "* ]]; then
   echo "==> Building macOS arm64 standalone executable + CLI archive ($MAC_ARCHIVE)..."
+  MAC_RESMON="$REPO_ROOT/native/resource-monitor/target/aarch64-apple-darwin/release/t3-resource-monitor"
+  if [[ ! -x "$MAC_RESMON" ]]; then
+    MAC_RESMON="$REPO_ROOT/native/resource-monitor/target/release/t3-resource-monitor"
+  fi
+  if [[ ! -x "$MAC_RESMON" ]]; then
+    (cd "$REPO_ROOT/native/resource-monitor" && cargo build --release)
+    MAC_RESMON="$REPO_ROOT/native/resource-monitor/target/release/t3-resource-monitor"
+  fi
+  mkdir -p "$REPO_ROOT/apps/server/dist/resource-monitor/darwin-arm64"
+  cp -f "$MAC_RESMON" "$REPO_ROOT/apps/server/dist/resource-monitor/darwin-arm64/t3-resource-monitor"
   (cd "$REPO_ROOT/apps/server" && node scripts/cli.ts build-exe --target darwin-arm64)
   node scripts/build-cli-archive.ts --platform mac --arch arm64 --version "${VERSION}-p3code" --output-dir release
 fi
