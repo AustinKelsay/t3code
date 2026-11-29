@@ -20,6 +20,10 @@ import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as ThreadTitleLinks from "./ThreadTitleLinks.ts";
 import * as TextGenerators from "./TextGenerators.ts";
+import {
+  isProviderPrivateIfConfigured,
+  RequirePrivateTextGeneration,
+} from "../fencing/FencingService.ts";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 
 export type {
@@ -127,10 +131,21 @@ export const make = Effect.gen(function* () {
         ),
       );
       const rejected = selection;
+      const requirePrivate = yield* RequirePrivateTextGeneration;
+      const privateAllowedIds = requirePrivate
+        ? new Set(
+            yield* Effect.filter(Object.keys(settings.providerInstances), (instanceId) =>
+              isProviderPrivateIfConfigured(instanceId),
+            ),
+          )
+        : null;
       const fallbackWhere = (sameInstance: boolean) =>
         fallbackTextGenerationModelSelection(
           settings.providerInstances,
           (instanceId, driver, model) => {
+            if (privateAllowedIds !== null && !privateAllowedIds.has(instanceId)) {
+              return false;
+            }
             const provider = snapshots.find((candidate) => candidate.instanceId === instanceId);
             return (
               (sameInstance ? model !== rejected.model : instanceId !== rejected.instanceId) &&
@@ -151,6 +166,13 @@ export const make = Effect.gen(function* () {
         );
       // Another instance first; the rejected instance's other models only when none qualifies.
       selection = fallbackWhere(false) ?? fallbackWhere(true) ?? selection;
+    }
+    const requirePrivateFinal = yield* RequirePrivateTextGeneration;
+    if (requirePrivateFinal && !(yield* isProviderPrivateIfConfigured(selection.instanceId))) {
+      return yield* new TextGenerationError({
+        operation,
+        detail: "Fenced text generation requires a private provider.",
+      });
     }
     if (textGeneratorCannotRun && selection.instanceId === textGeneratorId) {
       return yield* new TextGenerationError({

@@ -119,9 +119,11 @@ import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTit
 import { firstLineTitle } from "./firstLineTitle.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import {
+  assertCanAccessProjectIfConfigured,
   assertCanAccessThreadIfConfigured,
   canAccessThreadIfConfigured,
   isCallerPrivateIfConfigured,
+  isProjectFencedIfConfigured,
 } from "../fencing/FencingService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
@@ -2679,14 +2681,42 @@ const make = Effect.gen(function* () {
               failure("orchestration_error", `Could not list scheduled tasks: ${error.message}`),
             ),
           );
+        const matching = tasks.filter(
+          (task) =>
+            (projectId === undefined || task.projectId === projectId) &&
+            (input.scheduledTaskId === undefined || task.id === input.scheduledTaskId),
+        );
+        const callerPrivate = yield* isCallerPrivateIfConfigured(scope);
+        let visibleTasks = matching;
+        if (!callerPrivate && matching.length > 0) {
+          const boundThreadIds = matching.flatMap((task) =>
+            task.threadId === null ? [] : [task.threadId],
+          );
+          const shellsById =
+            boundThreadIds.length === 0
+              ? new Map<ThreadId, OrchestrationV2ThreadShell>()
+              : yield* threadManagement
+                  .getShellSnapshot({ location: "active", threadIds: boundThreadIds })
+                  .pipe(
+                    Effect.map(
+                      (snapshot) => new Map(snapshot.threads.map((shell) => [shell.id, shell])),
+                    ),
+                    Effect.orElseSucceed(() => new Map<ThreadId, OrchestrationV2ThreadShell>()),
+                  );
+          const allowed: Array<(typeof matching)[number]> = [];
+          for (const task of matching) {
+            if (yield* isProjectFencedIfConfigured(task.projectId)) continue;
+            if (task.threadId !== null) {
+              const shell = shellsById.get(task.threadId);
+              if (shell === undefined) continue;
+              if (!(yield* canAccessThreadIfConfigured(scope, shell))) continue;
+            }
+            allowed.push(task);
+          }
+          visibleTasks = allowed;
+        }
         return {
-          tasks: tasks
-            .filter(
-              (task) =>
-                (projectId === undefined || task.projectId === projectId) &&
-                (input.scheduledTaskId === undefined || task.id === input.scheduledTaskId),
-            )
-            .map((task) => scheduledTaskSummary(task, false)),
+          tasks: visibleTasks.map((task) => scheduledTaskSummary(task, false)),
         };
       },
     ),
@@ -2694,6 +2724,16 @@ const make = Effect.gen(function* () {
       function* (scope, input) {
         const { parent, limits } = yield* loadCaller(scope, ["runs"]);
         const existing = yield* loadScheduledTask(input.scheduledTaskId, limits);
+        yield* assertCanAccessProjectIfConfigured(scope, existing.projectId);
+        if (existing.threadId !== null) {
+          const boundShell = yield* threadManagement
+            .getThreadShell(existing.threadId)
+            .pipe(Effect.orElseSucceed(() => null));
+          yield* assertCanAccessThreadIfConfigured(
+            scope,
+            boundShell ?? { id: existing.threadId, projectId: existing.projectId },
+          );
+        }
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
         if (
           input.bindToCurrentThread === true &&
@@ -2771,6 +2811,16 @@ const make = Effect.gen(function* () {
       function* (scope, input) {
         const { parent, limits } = yield* loadCaller(scope, ["runs"]);
         const existing = yield* loadScheduledTask(input.scheduledTaskId, limits);
+        yield* assertCanAccessProjectIfConfigured(scope, existing.projectId);
+        if (existing.threadId !== null) {
+          const boundShell = yield* threadManagement
+            .getThreadShell(existing.threadId)
+            .pipe(Effect.orElseSucceed(() => null));
+          yield* assertCanAccessThreadIfConfigured(
+            scope,
+            boundShell ?? { id: existing.threadId, projectId: existing.projectId },
+          );
+        }
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
         yield* scheduledTasks
           .delete({ id: existing.id })

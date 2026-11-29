@@ -6,7 +6,7 @@ import { create } from "zustand";
 import { readDesktopPrimaryBearerToken } from "../environments/primary/desktopAuth";
 import { resolvePrimaryEnvironmentHttpUrl } from "../environments/primary/target";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { useEnvironmentHttpBaseUrl } from "./environments";
+import { readPrimaryEnvironmentId, useEnvironmentHttpBaseUrl } from "./environments";
 import { environmentSession } from "./session";
 
 export interface FencingState {
@@ -48,18 +48,32 @@ const EMPTY_FENCING_SNAPSHOT: FencingSnapshot = {
   defaultPrivateProviderInstanceIds: [],
 };
 
+const KNOWN_CLOUD_DRIVERS: ReadonlySet<string> = new Set([
+  "codex",
+  "claudeAgent",
+  "antigravity",
+  "cursor",
+  "grok",
+  "opencode",
+  "kiro",
+  "muse",
+  "fx",
+]);
+
 const DEFAULT_PRIVATE_PROVIDER_PATTERN =
-  /(?:^|[^a-z0-9])(maple|finite|ollama|lmstudio|llamacpp|llama\.cpp|mlx|local)(?:$|[^a-z0-9])/i;
+  /(?:^|[^a-z0-9])(maple|finite|ollama|lmstudio|llamacpp|llama\.cpp|mlx)(?:$|[^a-z0-9])/i;
 
 export function isProviderPrivateInSnapshot(
   snapshot: FencingSnapshot | undefined,
   providerInstanceId: string,
   displayName?: string | null,
+  driver?: string | null,
 ): boolean {
   const state = snapshot?.state;
   if (state?.privateProviderInstanceIds.includes(providerInstanceId)) return true;
   if (state?.cloudProviderInstanceIds.includes(providerInstanceId)) return false;
   if (snapshot?.defaultPrivateProviderInstanceIds.includes(providerInstanceId)) return true;
+  if (driver && KNOWN_CLOUD_DRIVERS.has(driver)) return false;
   if (DEFAULT_PRIVATE_PROVIDER_PATTERN.test(providerInstanceId)) return true;
   if (displayName && DEFAULT_PRIVATE_PROVIDER_PATTERN.test(displayName)) return true;
   return false;
@@ -100,15 +114,58 @@ export function resolveThreadFenceInSnapshot(
   return { fenced: false, reason: "open" };
 }
 
-function readHttpBaseUrlForEnvironment(environmentId: EnvironmentId): string | null {
+function originOf(urlString: string): string | null {
+  try {
+    return new URL(urlString).origin;
+  } catch {
+    return null;
+  }
+}
+
+function readConnectionForEnvironment(environmentId: EnvironmentId) {
   const prepared = appAtomRegistry.get(
     environmentSession.preparedConnectionValueAtom(environmentId),
   );
-  if (Option.isSome(prepared)) {
-    return prepared.value.httpBaseUrl;
+  return Option.isSome(prepared) ? prepared.value : null;
+}
+
+async function resolveAuthorizationForEnvironment(
+  environmentId: EnvironmentId,
+  baseUrl: string,
+): Promise<{
+  readonly bearerToken: string | null;
+  readonly credentials: RequestCredentials;
+} | null> {
+  const prepared = readConnectionForEnvironment(environmentId);
+  const auth = prepared?.httpAuthorization ?? null;
+  if (auth?._tag === "Bearer") {
+    return { bearerToken: auth.token, credentials: "omit" };
   }
-  if (typeof window !== "undefined") {
-    return resolvePrimaryEnvironmentHttpUrl("/").replace(/\/+$/, "");
+  if (auth?._tag === "Dpop") {
+    // Raw fetch cannot sign DPoP proofs; never fall back to the primary desktop bearer.
+    return null;
+  }
+  const primaryEnvId = readPrimaryEnvironmentId();
+  const isPrimary = primaryEnvId !== null && environmentId === primaryEnvId;
+  if (isPrimary) {
+    const requestOrigin = originOf(baseUrl);
+    const primaryOrigin =
+      typeof window !== "undefined" ? originOf(resolvePrimaryEnvironmentHttpUrl("/")) : null;
+    if (requestOrigin !== null && primaryOrigin !== null && requestOrigin === primaryOrigin) {
+      const primaryToken = await readDesktopPrimaryBearerToken().catch(() => null);
+      if (primaryToken) {
+        return { bearerToken: primaryToken, credentials: "omit" };
+      }
+      return { bearerToken: null, credentials: "include" };
+    }
+  }
+  // Same-origin browser fallback only; never send credentials across origins.
+  if (
+    typeof window !== "undefined" &&
+    originOf(baseUrl) !== null &&
+    originOf(baseUrl) === window.location.origin
+  ) {
+    return { bearerToken: null, credentials: "include" };
   }
   return null;
 }
@@ -118,13 +175,23 @@ async function fencingFetch(
   init: RequestInit,
   explicitBaseUrl?: string | null,
 ): Promise<FencingSnapshot | null> {
-  const baseUrl = explicitBaseUrl ?? readHttpBaseUrlForEnvironment(environmentId);
+  const prepared = readConnectionForEnvironment(environmentId);
+  const primaryEnvId = readPrimaryEnvironmentId();
+  const baseUrl =
+    explicitBaseUrl ??
+    prepared?.httpBaseUrl ??
+    (primaryEnvId !== null && environmentId === primaryEnvId && typeof window !== "undefined"
+      ? resolvePrimaryEnvironmentHttpUrl("/").replace(/\/+$/, "")
+      : null);
   if (!baseUrl) return null;
+
+  const auth = await resolveAuthorizationForEnvironment(environmentId, baseUrl);
+  if (!auth) return null;
+
   const url = `${baseUrl.replace(/\/+$/, "")}/api/fencing`;
   const headers = new Headers(init.headers);
-  const bearerToken = await readDesktopPrimaryBearerToken().catch(() => null);
-  if (bearerToken) {
-    headers.set("Authorization", `Bearer ${bearerToken}`);
+  if (auth.bearerToken) {
+    headers.set("Authorization", `Bearer ${auth.bearerToken}`);
   }
   if (init.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
@@ -132,17 +199,18 @@ async function fencingFetch(
   const response = await fetch(url, {
     ...init,
     headers,
-    credentials: bearerToken ? "omit" : "include",
+    credentials: auth.credentials,
   });
   if (!response.ok) return null;
   return (await response.json()) as FencingSnapshot;
 }
 
+const FAILED_RETRY_COOLDOWN_MS = 5_000;
+
 interface FencingStoreState {
   readonly snapshotsByEnv: Record<string, FencingSnapshot>;
   readonly loadedEnvs: Record<string, boolean>;
   readonly setSnapshot: (environmentId: EnvironmentId, snapshot: FencingSnapshot) => void;
-  readonly markLoaded: (environmentId: EnvironmentId) => void;
 }
 
 const useFencingStore = create<FencingStoreState>((set) => ({
@@ -153,13 +221,10 @@ const useFencingStore = create<FencingStoreState>((set) => ({
       snapshotsByEnv: { ...prev.snapshotsByEnv, [environmentId]: snapshot },
       loadedEnvs: { ...prev.loadedEnvs, [environmentId]: true },
     })),
-  markLoaded: (environmentId) =>
-    set((prev) => ({
-      loadedEnvs: { ...prev.loadedEnvs, [environmentId]: true },
-    })),
 }));
 
 const inflightLoads = new Set<string>();
+const lastFailureAtByEnv = new Map<string, number>();
 
 async function refreshFencingSnapshot(
   environmentId: EnvironmentId,
@@ -168,17 +233,22 @@ async function refreshFencingSnapshot(
   if (inflightLoads.has(environmentId)) {
     return useFencingStore.getState().snapshotsByEnv[environmentId] ?? null;
   }
+  const lastFailure = lastFailureAtByEnv.get(environmentId);
+  if (lastFailure !== undefined && Date.now() - lastFailure < FAILED_RETRY_COOLDOWN_MS) {
+    return useFencingStore.getState().snapshotsByEnv[environmentId] ?? null;
+  }
   inflightLoads.add(environmentId);
   try {
     const snapshot = await fencingFetch(environmentId, { method: "GET" }, explicitBaseUrl);
     if (snapshot) {
+      lastFailureAtByEnv.delete(environmentId);
       useFencingStore.getState().setSnapshot(environmentId, snapshot);
     } else {
-      useFencingStore.getState().markLoaded(environmentId);
+      lastFailureAtByEnv.set(environmentId, Date.now());
     }
     return snapshot;
   } catch {
-    useFencingStore.getState().markLoaded(environmentId);
+    lastFailureAtByEnv.set(environmentId, Date.now());
     return null;
   } finally {
     inflightLoads.delete(environmentId);
@@ -214,8 +284,7 @@ type FencingMutation =
       readonly isPrivate: boolean;
     }
   | { readonly action: "set_project_fenced"; readonly projectId: string; readonly fenced: boolean }
-  | { readonly action: "set_thread_fenced"; readonly threadId: string; readonly fenced: boolean }
-  | { readonly action: "reset_thread_fence"; readonly threadId: string };
+  | { readonly action: "set_thread_fenced"; readonly threadId: string; readonly fenced: boolean };
 
 async function mutateFencing(
   environmentId: EnvironmentId,
@@ -227,6 +296,7 @@ async function mutateFencing(
       body: JSON.stringify(mutation),
     });
     if (snapshot) {
+      lastFailureAtByEnv.delete(environmentId);
       useFencingStore.getState().setSnapshot(environmentId, snapshot);
     }
     return snapshot;

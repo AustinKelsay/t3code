@@ -2982,7 +2982,10 @@ export default function ChatView(props: ChatViewProps) {
                 resetsAt: fallback.resetsAt,
                 timestampFormat,
                 onUseDefault: () =>
-                  onProviderModelSelectStable(defaultSelection.instanceId, defaultSelection.model),
+                  onProviderModelSelectWithFenceGuard(
+                    defaultSelection.instanceId,
+                    defaultSelection.model,
+                  ),
                 onDismiss: () => setDismissedFallbackWindow(fallbackWindow),
               },
               messages,
@@ -3296,6 +3299,7 @@ export default function ChatView(props: ChatViewProps) {
           snapshot,
           instanceId,
           targetEntry?.displayName,
+          targetEntry?.driver,
         );
         if (fence.fenced && !targetIsPrivate && instanceId !== currentInstanceId) {
           const api = readLocalApi();

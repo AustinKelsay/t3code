@@ -27,6 +27,8 @@ import type * as ThreadManagement from "../../../orchestration-v2/ThreadManageme
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import {
+  assertCanAccessProjectIfConfigured,
+  assertCanAccessThreadIfConfigured,
   canAccessThreadIfConfigured,
   isCallerPrivateIfConfigured,
 } from "../../../fencing/FencingService.ts";
@@ -118,13 +120,26 @@ const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A,
 export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   run_scheduled_task_now: McpToolAccess.writesEnvironment((input) =>
     Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const { threads } = yield* readCaller();
       const scheduler = yield* ScheduledTasks.ScheduledTaskService;
       const { tasks } = yield* scheduler.list().pipe(Effect.mapError(unavailable));
-      if (!tasks.some((task) => task.id === input.taskId))
+      const targetTask = tasks.find((task) => task.id === input.taskId);
+      if (targetTask === undefined)
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
           message: "The scheduled task was not found.",
         });
+      yield* assertCanAccessProjectIfConfigured(scope, targetTask.projectId);
+      if (targetTask.threadId !== null) {
+        const boundShell = yield* threads
+          .getThreadShell(targetTask.threadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        yield* assertCanAccessThreadIfConfigured(
+          scope,
+          boundShell ?? { id: targetTask.threadId, projectId: targetTask.projectId },
+        );
+      }
       const { task, threadId } = yield* scheduler
         .runNow({ id: input.taskId })
         .pipe(
@@ -133,7 +148,6 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
           ),
         );
-      const scope = yield* McpInvocationContext.McpInvocationContext;
       return {
         taskId: task.id,
         threadId,
@@ -154,10 +168,16 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       const { caller, threads } = yield* readCaller();
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const threadSearch = yield* ThreadSearch.ThreadSearch;
-      const { matches } = yield* threadSearch
-        .searchThreads({ ...input, projectId: input.projectId ?? caller?.projectId })
-        .pipe(Effect.mapError(unavailable));
       const callerPrivate = yield* isCallerPrivateIfConfigured(scope);
+      // Fetch up to the search max before filtering so fenced matches cannot crowd out open ones.
+      const requestedLimit = input.limit;
+      const searchInput =
+        callerPrivate || requestedLimit === undefined
+          ? { ...input, projectId: input.projectId ?? caller?.projectId }
+          : { ...input, limit: 50, projectId: input.projectId ?? caller?.projectId };
+      const { matches } = yield* threadSearch
+        .searchThreads(searchInput)
+        .pipe(Effect.mapError(unavailable));
       let visibleMatches = matches;
       if (!callerPrivate && matches.length > 0) {
         const snapshot = yield* threads
@@ -170,9 +190,11 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         const allowed: Array<(typeof matches)[number]> = [];
         for (const match of matches) {
           const shell = shellsById.get(match.threadId);
-          const candidate = shell ?? { id: match.threadId, projectId: match.projectId };
-          if (yield* canAccessThreadIfConfigured(scope, candidate)) {
+          // Fail closed when a thread's shell is unavailable so provider-history fences cannot bypass.
+          if (shell === undefined) continue;
+          if (yield* canAccessThreadIfConfigured(scope, shell)) {
             allowed.push(match);
+            if (requestedLimit !== undefined && allowed.length >= requestedLimit) break;
           }
         }
         visibleMatches = allowed;

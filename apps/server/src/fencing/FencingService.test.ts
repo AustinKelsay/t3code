@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -11,11 +11,11 @@ import * as ServerConfig from "../config.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as FencingService from "./FencingService.ts";
 
-const envId = EnvironmentId.make("env-test");
 const openProjectId = ProjectId.make("proj-open");
 const privateProjectId = ProjectId.make("proj-private");
 
 const claudeProvider = ProviderInstanceId.make("claudeAgent");
+const codexLocalProvider = ProviderInstanceId.make("codex_local");
 const mapleProvider = ProviderInstanceId.make("maple_work");
 const finiteProvider = ProviderInstanceId.make("finite");
 const customPrivateProvider = ProviderInstanceId.make("my-selfhosted-vllm");
@@ -98,6 +98,28 @@ describe("FencingService", () => {
       }).pipe(Effect.provide(FencingService.FencingService.layerTest())),
   );
 
+  it.effect("never classifies known cloud drivers labeled Local as private by default", () =>
+    Effect.gen(function* () {
+      const fencing = yield* FencingService.FencingService;
+      const mapleThread = {
+        id: ThreadId.make("thread-maple"),
+        projectId: openProjectId,
+        providerInstanceId: mapleProvider,
+      };
+      const codexLocalCaller = threadScope("thread-codex-local", codexLocalProvider);
+
+      assert.equal(yield* fencing.isProviderPrivate(codexLocalProvider), false);
+      assert.equal(yield* fencing.canAccessThread(codexLocalCaller, mapleThread), false);
+    }).pipe(
+      Effect.provide(
+        FencingService.FencingService.layerTest({}, [
+          { instanceId: codexLocalProvider, displayName: "Codex Local", driver: "codex" },
+          { instanceId: mapleProvider, displayName: "Maple Work", driver: "acpRegistry" },
+        ]),
+      ),
+    ),
+  );
+
   it.effect(
     "keeps thread fenced after switching to cloud via providerInstanceHistory unless unfenced, while allowing self-access",
     () =>
@@ -113,12 +135,9 @@ describe("FencingService", () => {
         const otherCloudCaller = threadScope("thread-other-cloud", claudeProvider);
         const selfCloudCaller = threadScope("thread-switched", claudeProvider);
 
-        // Still fenced from other cloud agents
         assert.equal(yield* fencing.canAccessThread(otherCloudCaller, switchedThread), false);
-        // Self-access still works
         assert.equal(yield* fencing.canAccessThread(selfCloudCaller, switchedThread), true);
 
-        // Explicit manual unfence opens it to other cloud agents
         yield* fencing.setThreadFenced(switchedThread.id, false);
         assert.deepEqual(yield* fencing.resolveThreadFence(switchedThread), {
           fenced: false,
@@ -126,7 +145,6 @@ describe("FencingService", () => {
         });
         assert.equal(yield* fencing.canAccessThread(otherCloudCaller, switchedThread), true);
 
-        // Reset restores inherited provider fence
         yield* fencing.resetThreadFence(switchedThread.id);
         assert.equal(yield* fencing.canAccessThread(otherCloudCaller, switchedThread), false);
       }).pipe(Effect.provide(FencingService.FencingService.layerTest())),
@@ -156,11 +174,9 @@ describe("FencingService", () => {
           .pipe(Effect.flip);
         assert.equal(projectDenied.code, "capability_denied");
 
-        // Custom provider marked private
         yield* fencing.setProviderPrivate(customPrivateProvider, true);
         assert.equal(yield* fencing.isProviderPrivate(customPrivateProvider), true);
 
-        // Default-private provider explicitly marked non-private
         yield* fencing.setProviderPrivate(mapleProvider, false);
         assert.equal(yield* fencing.isProviderPrivate(mapleProvider), false);
       }).pipe(Effect.provide(FencingService.FencingService.layerTest())),
@@ -180,6 +196,64 @@ describe("FencingService", () => {
       assert.equal(yield* fencing.canAccessThread(linkedScope(true), fencedThread), true);
       assert.equal(yield* fencing.canAccessThread(oauthScope(), fencedThread), false);
     }).pipe(Effect.provide(FencingService.FencingService.layerTest())),
+  );
+
+  it.effect("rejects mutations without updating memory when persistence fails", () =>
+    Effect.gen(function* () {
+      const fencing = yield* FencingService.FencingService;
+      const err = yield* fencing.setProjectFenced(privateProjectId, true).pipe(Effect.flip);
+      assert.equal(err._tag, "FencingPersistenceError");
+      assert.equal(yield* fencing.isProjectFenced(privateProjectId), false);
+    }).pipe(
+      Effect.provide(
+        FencingService.FencingService.layerTest({}, [], {
+          persist: () =>
+            Effect.fail(
+              new FencingService.FencingPersistenceError({
+                operation: "write",
+                filePath: "/tmp/fencing.json",
+                cause: new Error("EACCES"),
+              }),
+            ),
+        }),
+      ),
+    ),
+  );
+
+  it.effect("fails closed when an existing fencing.json is corrupt on startup", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempBase = yield* fs.makeTempDirectoryScoped({ prefix: "t3-fencing-corrupt-" });
+        const configLayer = ServerConfig.ServerConfig.layerTest(tempBase, tempBase);
+        const config = yield* ServerConfig.ServerConfig.pipe(Effect.provide(configLayer));
+        yield* fs.makeDirectory(config.stateDir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(config.stateDir, FencingService.FENCING_FILE_NAME),
+          "{not valid json",
+        );
+
+        const fencingLayer = FencingService.layer.pipe(
+          Layer.provide(configLayer),
+          Layer.provide(NodeServices.layer),
+        );
+
+        const openThread = {
+          id: ThreadId.make("thread-open"),
+          projectId: openProjectId,
+          providerInstanceId: claudeProvider,
+        };
+        const cloudCaller = threadScope("thread-caller-cloud", claudeProvider);
+
+        const allowed = yield* Effect.gen(function* () {
+          const fencing = yield* FencingService.FencingService;
+          return yield* fencing.canAccessThread(cloudCaller, openThread);
+        }).pipe(Effect.provide(fencingLayer));
+
+        assert.equal(allowed, false);
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect("persists and reloads sidecar fencing.json in stateDir", () =>
@@ -205,7 +279,6 @@ describe("FencingService", () => {
         const filePath = path.join(config.stateDir, FencingService.FENCING_FILE_NAME);
         assert.equal(yield* fs.exists(filePath), true);
 
-        // Fresh service instance reloads persisted state from fencing.json
         const reloaded = yield* Effect.gen(function* () {
           const fencing = yield* FencingService.FencingService;
           return yield* fencing.getState;
@@ -218,5 +291,3 @@ describe("FencingService", () => {
     ).pipe(Effect.provide(NodeServices.layer)),
   );
 });
-
-void envId;

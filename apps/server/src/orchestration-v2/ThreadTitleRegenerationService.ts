@@ -25,6 +25,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import {
   isProviderPrivateIfConfigured,
+  RequirePrivateTextGeneration,
   resolveThreadFenceIfConfigured,
 } from "../fencing/FencingService.ts";
 import type { OrchestratorV2Error } from "./Orchestrator.ts";
@@ -137,6 +138,7 @@ const make = Effect.gen(function* () {
     thread: OrchestrationV2AppThread,
   ) {
     let title: string | undefined;
+    let inheritedFenced = false;
     const history: Array<ReadonlyArray<OrchestrationV2ConversationMessage>> = [];
     const seen = new Set([thread.id]);
     let current = thread;
@@ -149,6 +151,12 @@ const make = Effect.gen(function* () {
       seen.add(threadId);
       const source = yield* messagesThroughRun(threadId, runId, current.createdAt);
       if (source === undefined) break;
+      const sourceShell = yield* threads
+        .getThreadShell(threadId)
+        .pipe(Effect.orElseSucceed(() => null));
+      if ((yield* resolveThreadFenceIfConfigured(sourceShell ?? source.thread)).fenced) {
+        inheritedFenced = true;
+      }
       history.push(source.messages);
       title ??= source.thread.title;
       current = source.thread;
@@ -156,7 +164,7 @@ const make = Effect.gen(function* () {
     const context = formatThreadTitleContext(history.reverse().flat());
     return title === undefined || context.message.length === 0
       ? undefined
-      : { title, history: context.message };
+      : { title, history: context.message, fenced: inheritedFenced };
   });
 
   const execute: ThreadTitleRegenerationService["Service"]["execute"] = Effect.fn(
@@ -223,8 +231,12 @@ const make = Effect.gen(function* () {
         yield* serverSettings.getSettings,
         projection.thread.projectId,
       ).settings;
-      const threadFence = yield* resolveThreadFenceIfConfigured(projection.thread);
-      if (threadFence.fenced) {
+      const threadShell = yield* threads
+        .getThreadShell(projection.thread.id)
+        .pipe(Effect.orElseSucceed(() => null));
+      const threadFence = yield* resolveThreadFenceIfConfigured(threadShell ?? projection.thread);
+      const requiresPrivateTitle = threadFence.fenced || inherited?.fenced === true;
+      if (requiresPrivateTitle) {
         const titleModelIsPrivate = yield* isProviderPrivateIfConfigured(
           settings.textGenerationModelSelection.instanceId,
         );
@@ -237,17 +249,22 @@ const make = Effect.gen(function* () {
       const worktreeExists =
         worktreePath !== null &&
         (yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => false)));
-      const result = yield* textGeneration.generateThreadTitle({
+      const generateTitle = textGeneration.generateThreadTitle({
         cwd: worktreeExists ? worktreePath : project.value.workspaceRoot,
         message: context.message,
         projectTitle: project.value.title,
         attachments: context.attachments,
         ...(input.kind.type === "regenerate" ? { previousTitle: projection.thread.title } : {}),
-        ...(inherited === undefined ? {} : { forkSource: inherited }),
+        ...(inherited === undefined
+          ? {}
+          : { forkSource: { title: inherited.title, history: inherited.history } }),
         instructions: settings.threadTitleInstructions,
         modelSelection: settings.textGenerationModelSelection,
         projectId: projection.thread.projectId,
       });
+      const result = yield* requiresPrivateTitle
+        ? generateTitle.pipe(Effect.provideService(RequirePrivateTextGeneration, true))
+        : generateTitle;
       const generatedTitle = result.title.trim();
       return generatedTitle === "New thread" ||
         (input.kind.type === "regenerate" && generatedTitle === projection.thread.title.trim())

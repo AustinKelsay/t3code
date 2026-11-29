@@ -22,6 +22,24 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 
 export const FENCING_FILE_NAME = "fencing.json";
 
+export class RequirePrivateTextGeneration extends Context.Reference<boolean>(
+  "t3/fencing/RequirePrivateTextGeneration",
+  { defaultValue: () => false },
+) {}
+
+export class FencingPersistenceError extends Schema.TaggedError<FencingPersistenceError>()(
+  "FencingPersistenceError",
+  {
+    operation: Schema.Literals(["read", "write"]),
+    filePath: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return `Failed to ${this.operation} fencing state at ${this.filePath}.`;
+  }
+}
+
 export const FencingStateSchema = Schema.Struct({
   privateProviderInstanceIds: Schema.optional(Schema.Array(Schema.String)).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
@@ -64,7 +82,7 @@ export interface FencableThread {
   readonly providerInstanceHistory?: ReadonlyArray<ProviderInstanceId | string> | undefined;
 }
 
-export type ThreadFenceReason = "thread" | "project" | "provider" | "unfenced" | "open";
+export type ThreadFenceReason = "thread" | "project" | "provider" | "unfenced" | "open" | "corrupt";
 
 export interface ThreadFenceResolution {
   readonly fenced: boolean;
@@ -76,10 +94,27 @@ export interface FencingSnapshot {
   readonly defaultPrivateProviderInstanceIds: ReadonlyArray<string>;
 }
 
+/** Known hosted cloud drivers never auto-classify as private from a label or instance name. */
+const KNOWN_CLOUD_DRIVERS: ReadonlySet<string> = new Set([
+  "codex",
+  "claudeAgent",
+  "antigravity",
+  "cursor",
+  "grok",
+  "opencode",
+  "kiro",
+  "muse",
+  "fx",
+]);
+
+/** Explicit private/self-hosted provider names only; never match generic words like "local". */
 const DEFAULT_PRIVATE_PROVIDER_PATTERN =
-  /(?:^|[^a-z0-9])(maple|finite|ollama|lmstudio|llamacpp|llama\.cpp|mlx|local)(?:$|[^a-z0-9])/i;
+  /(?:^|[^a-z0-9])(maple|finite|ollama|lmstudio|llamacpp|llama\.cpp|mlx)(?:$|[^a-z0-9])/i;
 
 function isDefaultPrivateProvider(hint: ProviderPrivacyHint): boolean {
+  if (hint.driver && KNOWN_CLOUD_DRIVERS.has(hint.driver)) {
+    return false;
+  }
   if (DEFAULT_PRIVATE_PROVIDER_PATTERN.test(hint.instanceId)) return true;
   if (hint.displayName && DEFAULT_PRIVATE_PROVIDER_PATTERN.test(hint.displayName)) return true;
   if (hint.driver && DEFAULT_PRIVATE_PROVIDER_PATTERN.test(hint.driver)) return true;
@@ -100,7 +135,11 @@ function resolveThreadFenceInState(
   state: FencingState,
   thread: FencableThread,
   providerHints?: ReadonlyMap<string, ProviderPrivacyHint>,
+  corrupt = false,
 ): ThreadFenceResolution {
+  if (corrupt) {
+    return { fenced: true, reason: "corrupt" };
+  }
   if (state.unfencedThreadIds.includes(thread.id)) {
     return { fenced: false, reason: "unfenced" };
   }
@@ -128,7 +167,11 @@ function isCallerPrivateInState(
   state: FencingState,
   scope: Pick<McpInvocationScope, "thread" | "client">,
   providerHints?: ReadonlyMap<string, ProviderPrivacyHint>,
+  corrupt = false,
 ): boolean {
+  if (corrupt) {
+    return false;
+  }
   if (scope.thread !== undefined) {
     return isProviderPrivateInState(
       state,
@@ -220,13 +263,18 @@ export class FencingService extends Context.Service<
     readonly setProviderPrivate: (
       providerInstanceId: string,
       isPrivate: boolean,
-    ) => Effect.Effect<FencingSnapshot>;
+    ) => Effect.Effect<FencingSnapshot, FencingPersistenceError>;
     readonly setProjectFenced: (
       projectId: string,
       fenced: boolean,
-    ) => Effect.Effect<FencingSnapshot>;
-    readonly setThreadFenced: (threadId: string, fenced: boolean) => Effect.Effect<FencingSnapshot>;
-    readonly resetThreadFence: (threadId: string) => Effect.Effect<FencingSnapshot>;
+    ) => Effect.Effect<FencingSnapshot, FencingPersistenceError>;
+    readonly setThreadFenced: (
+      threadId: string,
+      fenced: boolean,
+    ) => Effect.Effect<FencingSnapshot, FencingPersistenceError>;
+    readonly resetThreadFence: (
+      threadId: string,
+    ) => Effect.Effect<FencingSnapshot, FencingPersistenceError>;
     readonly isProviderPrivate: (providerInstanceId: string) => Effect.Effect<boolean>;
     readonly isCallerPrivate: (
       scope: Pick<McpInvocationScope, "thread" | "client">,
@@ -250,10 +298,14 @@ export class FencingService extends Context.Service<
   static readonly layerTest = (
     initialState: Partial<FencingState> = {},
     providerHints: ReadonlyArray<ProviderPrivacyHint> = [],
+    options?: {
+      readonly persist?: (state: FencingState) => Effect.Effect<void, FencingPersistenceError>;
+      readonly corrupt?: boolean;
+    },
   ) =>
     Layer.effect(
       FencingService,
-      makeInMemory({ ...EMPTY_FENCING_STATE, ...initialState }, providerHints),
+      makeInMemory({ ...EMPTY_FENCING_STATE, ...initialState }, providerHints, options),
     );
 }
 
@@ -279,8 +331,9 @@ const loadProviderHintsFromRegistry = Effect.gen(function* () {
 
 function buildService(input: {
   readonly stateRef: Ref.Ref<FencingState>;
+  readonly corruptRef: Ref.Ref<boolean>;
   readonly writeLock: Semaphore.Semaphore;
-  readonly persist: (state: FencingState) => Effect.Effect<void>;
+  readonly persist: (state: FencingState) => Effect.Effect<void, FencingPersistenceError>;
   readonly getProviderHints: Effect.Effect<ReadonlyMap<string, ProviderPrivacyHint>>;
 }): FencingService["Service"] {
   const snapshotFor = (state: FencingState): Effect.Effect<FencingSnapshot> =>
@@ -296,8 +349,12 @@ function buildService(input: {
   const mutate = (fn: (state: FencingState) => FencingState) =>
     input.writeLock.withPermits(1)(
       Effect.gen(function* () {
-        const next = yield* Ref.updateAndGet(input.stateRef, fn);
+        const current = yield* Ref.get(input.stateRef);
+        const next = fn(current);
+        // Persist BEFORE committing to memory so a failed save never claims to be active.
         yield* input.persist(next);
+        yield* Ref.set(input.stateRef, next);
+        yield* Ref.set(input.corruptRef, false);
         return yield* snapshotFor(next);
       }),
     );
@@ -310,11 +367,18 @@ function buildService(input: {
     if (scope.thread !== undefined && scope.thread.threadId === thread.id) {
       return true;
     }
-    const [state, hints] = yield* Effect.all([Ref.get(input.stateRef), input.getProviderHints]);
-    if (isCallerPrivateInState(state, scope, hints)) {
+    const [state, corrupt, hints] = yield* Effect.all([
+      Ref.get(input.stateRef),
+      Ref.get(input.corruptRef),
+      input.getProviderHints,
+    ]);
+    if (corrupt) {
+      return false;
+    }
+    if (isCallerPrivateInState(state, scope, hints, corrupt)) {
       return true;
     }
-    return !resolveThreadFenceInState(state, thread, hints).fenced;
+    return !resolveThreadFenceInState(state, thread, hints, corrupt).fenced;
   });
 
   return FencingService.of({
@@ -328,22 +392,28 @@ function buildService(input: {
       mutate((state) => applySetThreadFenced(state, threadId, fenced)),
     resetThreadFence: (threadId) => mutate((state) => applyResetThreadFence(state, threadId)),
     isProviderPrivate: (providerInstanceId) =>
-      Effect.all([Ref.get(input.stateRef), input.getProviderHints]).pipe(
-        Effect.map(([state, hints]) =>
-          isProviderPrivateInState(state, providerInstanceId, hints.get(providerInstanceId)),
+      Effect.all([Ref.get(input.stateRef), Ref.get(input.corruptRef), input.getProviderHints]).pipe(
+        Effect.map(([state, corrupt, hints]) =>
+          corrupt
+            ? false
+            : isProviderPrivateInState(state, providerInstanceId, hints.get(providerInstanceId)),
         ),
       ),
     isCallerPrivate: (scope) =>
-      Effect.all([Ref.get(input.stateRef), input.getProviderHints]).pipe(
-        Effect.map(([state, hints]) => isCallerPrivateInState(state, scope, hints)),
+      Effect.all([Ref.get(input.stateRef), Ref.get(input.corruptRef), input.getProviderHints]).pipe(
+        Effect.map(([state, corrupt, hints]) =>
+          isCallerPrivateInState(state, scope, hints, corrupt),
+        ),
       ),
     isProjectFenced: (projectId) =>
-      Ref.get(input.stateRef).pipe(
-        Effect.map((state) => state.fencedProjectIds.includes(projectId)),
+      Effect.all([Ref.get(input.stateRef), Ref.get(input.corruptRef)]).pipe(
+        Effect.map(([state, corrupt]) => corrupt || state.fencedProjectIds.includes(projectId)),
       ),
     resolveThreadFence: (thread) =>
-      Effect.all([Ref.get(input.stateRef), input.getProviderHints]).pipe(
-        Effect.map(([state, hints]) => resolveThreadFenceInState(state, thread, hints)),
+      Effect.all([Ref.get(input.stateRef), Ref.get(input.corruptRef), input.getProviderHints]).pipe(
+        Effect.map(([state, corrupt, hints]) =>
+          resolveThreadFenceInState(state, thread, hints, corrupt),
+        ),
       ),
     canAccessThread,
     assertCanAccessThread: (scope, thread) =>
@@ -360,9 +430,11 @@ function buildService(input: {
         ),
       ),
     assertCanAccessProject: (scope, projectId) =>
-      Effect.all([Ref.get(input.stateRef), input.getProviderHints]).pipe(
-        Effect.flatMap(([state, hints]) =>
-          isCallerPrivateInState(state, scope, hints) || !state.fencedProjectIds.includes(projectId)
+      Effect.all([Ref.get(input.stateRef), Ref.get(input.corruptRef), input.getProviderHints]).pipe(
+        Effect.flatMap(([state, corrupt, hints]) =>
+          !corrupt &&
+          (isCallerPrivateInState(state, scope, hints, corrupt) ||
+            !state.fencedProjectIds.includes(projectId))
             ? Effect.void
             : Effect.fail(
                 new OrchestratorMcpFailure({
@@ -378,14 +450,20 @@ function buildService(input: {
 const makeInMemory = Effect.fn("FencingService.makeInMemory")(function* (
   initialState: FencingState,
   providerHints: ReadonlyArray<ProviderPrivacyHint>,
+  options?: {
+    readonly persist?: (state: FencingState) => Effect.Effect<void, FencingPersistenceError>;
+    readonly corrupt?: boolean;
+  },
 ) {
   const stateRef = yield* Ref.make(initialState);
+  const corruptRef = yield* Ref.make(options?.corrupt === true);
   const writeLock = yield* Semaphore.make(1);
   const hintMap = new Map(providerHints.map((hint) => [hint.instanceId, hint]));
   return buildService({
     stateRef,
+    corruptRef,
     writeLock,
-    persist: () => Effect.void,
+    persist: options?.persist ?? (() => Effect.void),
     getProviderHints: hintMap.size > 0 ? Effect.succeed(hintMap) : loadProviderHintsFromRegistry,
   });
 });
@@ -396,18 +474,36 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const filePath = path.join(config.stateDir, FENCING_FILE_NAME);
 
-  const initial = yield* fs.readFileString(filePath).pipe(
+  const loaded = yield* fs.readFileString(filePath).pipe(
     Effect.flatMap(decodeFencingJson),
-    Effect.catch((error) =>
-      Effect.logDebug("Using empty fencing state", { filePath, error }).pipe(
-        Effect.as(EMPTY_FENCING_STATE),
-      ),
-    ),
+    Effect.map((state) => ({ state, corrupt: false as const })),
+    Effect.catch((error) => {
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        "_tag" in error &&
+        error._tag === "PlatformError" &&
+        "reason" in error &&
+        typeof error.reason === "object" &&
+        error.reason !== null &&
+        "_tag" in error.reason &&
+        error.reason._tag === "NotFound"
+      ) {
+        return Effect.succeed({ state: EMPTY_FENCING_STATE, corrupt: false as const });
+      }
+      // Fail closed when an existing fencing sidecar cannot be read or decoded.
+      return Effect.logError(
+        "Failed to load fencing.json; failing closed for all non-private callers until repaired.",
+        { filePath, error },
+      ).pipe(Effect.as({ state: EMPTY_FENCING_STATE, corrupt: true as const }));
+    }),
   );
-  const stateRef = yield* Ref.make<FencingState>(initial);
+
+  const stateRef = yield* Ref.make<FencingState>(loaded.state);
+  const corruptRef = yield* Ref.make<boolean>(loaded.corrupt);
   const writeLock = yield* Semaphore.make(1);
 
-  const persist = (state: FencingState) =>
+  const persist = (state: FencingState): Effect.Effect<void, FencingPersistenceError> =>
     writeFileStringAtomically({
       filePath,
       // @effect-diagnostics-next-line globalJsonInEffect:off - plain schema-validated JSON sidecar.
@@ -415,8 +511,13 @@ const make = Effect.gen(function* () {
     }).pipe(
       Effect.provideService(FileSystem.FileSystem, fs),
       Effect.provideService(Path.Path, path),
-      Effect.catch((error) =>
-        Effect.logWarning("Failed to persist fencing state", { filePath, error }),
+      Effect.mapError(
+        (cause) =>
+          new FencingPersistenceError({
+            operation: "write",
+            filePath,
+            cause,
+          }),
       ),
     );
 
@@ -445,6 +546,7 @@ const make = Effect.gen(function* () {
 
   return buildService({
     stateRef,
+    corruptRef,
     writeLock,
     persist,
     getProviderHints,

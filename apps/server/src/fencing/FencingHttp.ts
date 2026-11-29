@@ -118,6 +118,15 @@ const postFencingRoute = HttpRouter.add(
       EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
       EnvironmentInternalError: HttpServerRespondable.toResponse,
       EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+      FencingPersistenceError: (error) =>
+        Effect.logWarning(error.message, { filePath: error.filePath, cause: error.cause }).pipe(
+          Effect.as(
+            HttpServerResponse.jsonUnsafe(
+              { error: "fencing_persistence_failed", message: error.message },
+              { status: 500, headers: { "cache-control": "private, no-store" } },
+            ),
+          ),
+        ),
     }),
   ),
 );

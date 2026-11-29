@@ -1,0 +1,108 @@
+import { EnvironmentId } from "@t3tools/contracts";
+import * as Option from "effect/Option";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { primaryEnvironmentIdAtom } from "./primaryEnvironment";
+import { environmentSession } from "./session";
+import { isProviderPrivateInSnapshot, setProjectFenced } from "./fencing";
+
+const primaryEnv = EnvironmentId.make("env-primary");
+const remoteEnv = EnvironmentId.make("env-remote");
+
+describe("web fencing state", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("never classifies a known cloud driver labeled Local as private by default", () => {
+    expect(isProviderPrivateInSnapshot(undefined, "codex_local", "Codex Local", "codex")).toBe(
+      false,
+    );
+    expect(isProviderPrivateInSnapshot(undefined, "maple_work", "Maple Work", "acpRegistry")).toBe(
+      true,
+    );
+  });
+
+  it("uses the remote environment bearer and never sends the primary desktop bearer to a remote origin", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          state: {
+            privateProviderInstanceIds: [],
+            cloudProviderInstanceIds: [],
+            fencedProjectIds: ["proj-remote"],
+            fencedThreadIds: [],
+            unfencedThreadIds: [],
+          },
+          defaultPrivateProviderInstanceIds: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const getLocalToken = vi.fn().mockResolvedValue("primary-secret-token");
+    vi.stubGlobal("window", {
+      location: { origin: "http://127.0.0.1:5733" },
+      desktopBridge: { getLocalEnvironmentBearerToken: getLocalToken },
+    });
+
+    vi.spyOn(appAtomRegistry, "get").mockImplementation((atom: unknown) => {
+      if (atom === primaryEnvironmentIdAtom) return primaryEnv;
+      if (atom === environmentSession.preparedConnectionValueAtom(remoteEnv)) {
+        return Option.some({
+          environmentId: remoteEnv,
+          label: "Remote VPS",
+          httpBaseUrl: "https://remote.example.test",
+          socketUrl: "wss://remote.example.test/ws",
+          httpAuthorization: { _tag: "Bearer", token: "remote-env-token" },
+          target: { kind: "remote" },
+        });
+      }
+      return Option.none();
+    });
+
+    await setProjectFenced(remoteEnv, "proj-remote", true);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("https://remote.example.test/api/fencing");
+    const headers = new Headers(init?.headers);
+    expect(headers.get("Authorization")).toBe("Bearer remote-env-token");
+    expect(getLocalToken).not.toHaveBeenCalled();
+  });
+
+  it("refuses to send the primary desktop bearer to a remote DPoP environment", async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetchMock);
+    const getLocalToken = vi.fn().mockResolvedValue("primary-secret-token");
+    vi.stubGlobal("window", {
+      location: { origin: "http://127.0.0.1:5733" },
+      desktopBridge: { getLocalEnvironmentBearerToken: getLocalToken },
+    });
+
+    vi.spyOn(appAtomRegistry, "get").mockImplementation((atom: unknown) => {
+      if (atom === primaryEnvironmentIdAtom) return primaryEnv;
+      if (atom === environmentSession.preparedConnectionValueAtom(remoteEnv)) {
+        return Option.some({
+          environmentId: remoteEnv,
+          label: "Remote DPoP",
+          httpBaseUrl: "https://dpop.example.test",
+          socketUrl: "wss://dpop.example.test/ws",
+          httpAuthorization: {
+            _tag: "Dpop",
+            accessToken: "dpop-token",
+            expiresAtEpochMs: Date.now() + 60_000,
+          },
+          target: { kind: "remote" },
+        });
+      }
+      return Option.none();
+    });
+
+    const result = await setProjectFenced(remoteEnv, "proj-remote", true);
+    expect(result).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(getLocalToken).not.toHaveBeenCalled();
+  });
+});

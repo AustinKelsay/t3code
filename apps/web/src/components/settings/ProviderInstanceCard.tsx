@@ -101,16 +101,18 @@ function ProviderPrivacySettingsRow({
   environmentId,
   instanceId,
   displayName,
+  driver,
   disabled,
 }: {
   readonly environmentId: EnvironmentId;
   readonly instanceId: ProviderInstanceId;
   readonly displayName: string;
+  readonly driver: ProviderDriverKind;
   readonly disabled: boolean;
 }) {
   const gt = useGT();
   const snapshot = useFencingSnapshot(environmentId);
-  const isPrivate = isProviderPrivateInSnapshot(snapshot, instanceId, displayName);
+  const isPrivate = isProviderPrivateInSnapshot(snapshot, instanceId, displayName, driver);
   return (
     <SettingsRow
       title={gt("Private provider (fenced)")}
@@ -1505,6 +1507,7 @@ export function ProviderInstanceCard({
             environmentId={environmentId}
             instanceId={instanceId}
             displayName={displayName}
+            driver={instance.driver}
             disabled={readOnly}
           />
         ) : null}

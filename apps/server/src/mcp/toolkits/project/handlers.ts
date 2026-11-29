@@ -662,19 +662,37 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const projects = yield* access;
-      // Identities are resolved: linked environments find this side's project by repository.
-      const page = yield* projects
-        .listPage({ cursor: input.cursor ?? 0, limit: input.limit ?? 20 })
-        .pipe(Effect.mapError(unavailable));
+      const cursor = input.cursor ?? 0;
+      const limit = input.limit ?? 20;
       const callerPrivate = yield* isCallerPrivateIfConfigured(scope);
-      const visibleProjects = callerPrivate
-        ? page.projects
-        : yield* Effect.filter(page.projects, (project) =>
-            isProjectFencedIfConfigured(project.id).pipe(Effect.map((fenced) => !fenced)),
-          );
+      if (callerPrivate) {
+        // Identities are resolved: linked environments find this side's project by repository.
+        const page = yield* projects.listPage({ cursor, limit }).pipe(Effect.mapError(unavailable));
+        return {
+          ...page,
+          projects: page.projects.map(yield* withSavedProjectSettings),
+        };
+      }
+      // Filter fenced projects before paginating so hidden projects never leave empty pages or misleading cursors.
+      const visible: Array<ProjectRecord> = [];
+      let rawCursor: number | null = 0;
+      while (rawCursor !== null) {
+        const batch = yield* projects
+          .listPage({ cursor: rawCursor, limit: 100 })
+          .pipe(Effect.mapError(unavailable));
+        for (const project of batch.projects) {
+          if (!(yield* isProjectFencedIfConfigured(project.id))) {
+            visible.push(project);
+          }
+        }
+        rawCursor = batch.nextCursor;
+      }
+      const slice = visible.slice(cursor, cursor + limit);
+      const nextCursor = cursor + limit < visible.length ? cursor + limit : null;
       return {
-        ...page,
-        projects: visibleProjects.map(yield* withSavedProjectSettings),
+        projects: slice.map(yield* withSavedProjectSettings),
+        total: visible.length,
+        nextCursor,
       };
     }),
   ),
