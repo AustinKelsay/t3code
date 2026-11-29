@@ -94,31 +94,29 @@ export interface FencingSnapshot {
   readonly defaultPrivateProviderInstanceIds: ReadonlyArray<string>;
 }
 
-/** Known hosted cloud drivers never auto-classify as private from a label or instance name. */
+/** Hosted cloud providers excluded from default fencing (Anthropic, OpenAI, Google, OpenCode, Grok, Cursor). */
 const KNOWN_CLOUD_DRIVERS: ReadonlySet<string> = new Set([
   "codex",
   "claudeAgent",
   "antigravity",
-  "cursor",
-  "grok",
   "opencode",
-  "kiro",
-  "muse",
-  "fx",
+  "grok",
+  "cursor",
 ]);
 
-/** Explicit private/self-hosted provider names only; never match generic words like "local". */
-const DEFAULT_PRIVATE_PROVIDER_PATTERN =
-  /(?:^|[^a-z0-9])(maple|finite|ollama|lmstudio|llamacpp|llama\.cpp|mlx)(?:$|[^a-z0-9])/i;
+/** Fallback instance-ID match for those cloud providers when driver metadata is unavailable. */
+const KNOWN_CLOUD_INSTANCE_PATTERN =
+  /^(?:codex|claudeagent|antigravity|opencode|grok|cursor)(?:$|[_\-.:])/i;
 
+/** Every provider except the explicit cloud providers defaults to private (fenced). */
 function isDefaultPrivateProvider(hint: ProviderPrivacyHint): boolean {
   if (hint.driver && KNOWN_CLOUD_DRIVERS.has(hint.driver)) {
     return false;
   }
-  if (DEFAULT_PRIVATE_PROVIDER_PATTERN.test(hint.instanceId)) return true;
-  if (hint.displayName && DEFAULT_PRIVATE_PROVIDER_PATTERN.test(hint.displayName)) return true;
-  if (hint.driver && DEFAULT_PRIVATE_PROVIDER_PATTERN.test(hint.driver)) return true;
-  return false;
+  if (KNOWN_CLOUD_INSTANCE_PATTERN.test(hint.instanceId)) {
+    return false;
+  }
+  return true;
 }
 
 function isProviderPrivateInState(

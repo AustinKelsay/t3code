@@ -15,13 +15,33 @@ describe("web fencing state", () => {
     vi.restoreAllMocks();
   });
 
-  it("never classifies a known cloud driver labeled Local as private by default", () => {
+  it("treats all providers as private by default except Anthropic, OpenAI, Google, OpenCode, Grok, and Cursor", () => {
     expect(isProviderPrivateInSnapshot(undefined, "codex_local", "Codex Local", "codex")).toBe(
       false,
     );
+    expect(isProviderPrivateInSnapshot(undefined, "claudeAgent_2", "plus", "claudeAgent")).toBe(
+      false,
+    );
+    expect(
+      isProviderPrivateInSnapshot(undefined, "antigravity", "Antigravity", "antigravity"),
+    ).toBe(false);
+    expect(isProviderPrivateInSnapshot(undefined, "opencode", "OpenCode Go", "opencode")).toBe(
+      false,
+    );
+    expect(isProviderPrivateInSnapshot(undefined, "grok", "Grok", "grok")).toBe(false);
+    expect(isProviderPrivateInSnapshot(undefined, "cursor", "Cursor", "cursor")).toBe(false);
+
     expect(isProviderPrivateInSnapshot(undefined, "maple_work", "Maple Work", "acpRegistry")).toBe(
       true,
     );
+    expect(
+      isProviderPrivateInSnapshot(undefined, "hermes_beebot", "Beebot · Beelink", "acpRegistry"),
+    ).toBe(true);
+    expect(
+      isProviderPrivateInSnapshot(undefined, "fragment_fiknight", "FiKnight", "acpRegistry"),
+    ).toBe(true);
+    expect(isProviderPrivateInSnapshot(undefined, "applepi", "ApplePi", "pi")).toBe(true);
+    expect(isProviderPrivateInSnapshot(undefined, "pi", "Pi", "pi")).toBe(true);
   });
 
   it("uses the remote environment bearer and never sends the primary desktop bearer to a remote origin", async () => {

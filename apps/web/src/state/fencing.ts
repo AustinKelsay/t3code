@@ -52,21 +52,18 @@ const KNOWN_CLOUD_DRIVERS: ReadonlySet<string> = new Set([
   "codex",
   "claudeAgent",
   "antigravity",
-  "cursor",
-  "grok",
   "opencode",
-  "kiro",
-  "muse",
-  "fx",
+  "grok",
+  "cursor",
 ]);
 
-const DEFAULT_PRIVATE_PROVIDER_PATTERN =
-  /(?:^|[^a-z0-9])(maple|finite|ollama|lmstudio|llamacpp|llama\.cpp|mlx)(?:$|[^a-z0-9])/i;
+const KNOWN_CLOUD_INSTANCE_PATTERN =
+  /^(?:codex|claudeagent|antigravity|opencode|grok|cursor)(?:$|[_\-.:])/i;
 
 export function isProviderPrivateInSnapshot(
   snapshot: FencingSnapshot | undefined,
   providerInstanceId: string,
-  displayName?: string | null,
+  _displayName?: string | null,
   driver?: string | null,
 ): boolean {
   const state = snapshot?.state;
@@ -74,9 +71,8 @@ export function isProviderPrivateInSnapshot(
   if (state?.cloudProviderInstanceIds.includes(providerInstanceId)) return false;
   if (snapshot?.defaultPrivateProviderInstanceIds.includes(providerInstanceId)) return true;
   if (driver && KNOWN_CLOUD_DRIVERS.has(driver)) return false;
-  if (DEFAULT_PRIVATE_PROVIDER_PATTERN.test(providerInstanceId)) return true;
-  if (displayName && DEFAULT_PRIVATE_PROVIDER_PATTERN.test(displayName)) return true;
-  return false;
+  if (KNOWN_CLOUD_INSTANCE_PATTERN.test(providerInstanceId)) return false;
+  return true;
 }
 
 export function isProjectFencedInSnapshot(

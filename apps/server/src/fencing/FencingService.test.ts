@@ -98,26 +98,65 @@ describe("FencingService", () => {
       }).pipe(Effect.provide(FencingService.FencingService.layerTest())),
   );
 
-  it.effect("never classifies known cloud drivers labeled Local as private by default", () =>
-    Effect.gen(function* () {
-      const fencing = yield* FencingService.FencingService;
-      const mapleThread = {
-        id: ThreadId.make("thread-maple"),
-        projectId: openProjectId,
-        providerInstanceId: mapleProvider,
-      };
-      const codexLocalCaller = threadScope("thread-codex-local", codexLocalProvider);
+  it.effect(
+    "treats all providers as private by default except Anthropic, OpenAI, Google, OpenCode, Grok, and Cursor",
+    () =>
+      Effect.gen(function* () {
+        const fencing = yield* FencingService.FencingService;
+        const mapleThread = {
+          id: ThreadId.make("thread-maple"),
+          projectId: openProjectId,
+          providerInstanceId: mapleProvider,
+        };
+        const codexLocalCaller = threadScope("thread-codex-local", codexLocalProvider);
 
-      assert.equal(yield* fencing.isProviderPrivate(codexLocalProvider), false);
-      assert.equal(yield* fencing.canAccessThread(codexLocalCaller, mapleThread), false);
-    }).pipe(
-      Effect.provide(
-        FencingService.FencingService.layerTest({}, [
-          { instanceId: codexLocalProvider, displayName: "Codex Local", driver: "codex" },
-          { instanceId: mapleProvider, displayName: "Maple Work", driver: "acpRegistry" },
-        ]),
+        // Cloud providers (non-private by default)
+        assert.equal(yield* fencing.isProviderPrivate(codexLocalProvider), false);
+        assert.equal(
+          yield* fencing.isProviderPrivate(ProviderInstanceId.make("claudeAgent_2")),
+          false,
+        );
+        assert.equal(
+          yield* fencing.isProviderPrivate(ProviderInstanceId.make("antigravity")),
+          false,
+        );
+        assert.equal(yield* fencing.isProviderPrivate(ProviderInstanceId.make("opencode")), false);
+        assert.equal(yield* fencing.isProviderPrivate(ProviderInstanceId.make("grok")), false);
+        assert.equal(yield* fencing.isProviderPrivate(ProviderInstanceId.make("cursor")), false);
+        assert.equal(yield* fencing.canAccessThread(codexLocalCaller, mapleThread), false);
+
+        // All other hooked-up providers default to private (fenced)
+        assert.equal(
+          yield* fencing.isProviderPrivate(ProviderInstanceId.make("hermes_beebot")),
+          true,
+        );
+        assert.equal(
+          yield* fencing.isProviderPrivate(ProviderInstanceId.make("fragment_fiknight")),
+          true,
+        );
+        assert.equal(yield* fencing.isProviderPrivate(ProviderInstanceId.make("applepi")), true);
+        assert.equal(yield* fencing.isProviderPrivate(ProviderInstanceId.make("pi")), true);
+      }).pipe(
+        Effect.provide(
+          FencingService.FencingService.layerTest({}, [
+            { instanceId: codexLocalProvider, displayName: "Codex Local", driver: "codex" },
+            { instanceId: "claudeAgent_2", displayName: "plus", driver: "claudeAgent" },
+            { instanceId: "antigravity", displayName: "Antigravity", driver: "antigravity" },
+            { instanceId: "opencode", displayName: "OpenCode Go", driver: "opencode" },
+            { instanceId: "grok", displayName: "Grok", driver: "grok" },
+            { instanceId: "cursor", displayName: "Cursor", driver: "cursor" },
+            { instanceId: mapleProvider, displayName: "Maple Work", driver: "acpRegistry" },
+            { instanceId: "hermes_beebot", displayName: "Beebot · Beelink", driver: "acpRegistry" },
+            {
+              instanceId: "fragment_fiknight",
+              displayName: "FiKnight · Fragment",
+              driver: "acpRegistry",
+            },
+            { instanceId: "applepi", displayName: "ApplePi", driver: "pi" },
+            { instanceId: "pi", displayName: "Pi", driver: "pi" },
+          ]),
+        ),
       ),
-    ),
   );
 
   it.effect(
