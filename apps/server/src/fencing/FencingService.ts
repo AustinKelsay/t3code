@@ -56,6 +56,10 @@ export const FencingStateSchema = Schema.Struct({
   unfencedThreadIds: Schema.optional(Schema.Array(Schema.String)).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
+  // Sidebar placement only: a bot project is fenced by the lists above, never by this one.
+  botProjectIds: Schema.optional(Schema.Array(Schema.String)).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
 });
 
 export type FencingState = typeof FencingStateSchema.Type;
@@ -66,6 +70,7 @@ const EMPTY_FENCING_STATE: FencingState = {
   fencedProjectIds: [],
   fencedThreadIds: [],
   unfencedThreadIds: [],
+  botProjectIds: [],
 };
 
 export interface ProviderPrivacyHint {
@@ -221,6 +226,15 @@ function applySetProjectFenced(
   };
 }
 
+function applySetProjectBot(state: FencingState, projectId: string, bot: boolean): FencingState {
+  return {
+    ...state,
+    botProjectIds: bot
+      ? addUnique(state.botProjectIds, projectId)
+      : removeValue(state.botProjectIds, projectId),
+  };
+}
+
 function applySetThreadFenced(
   state: FencingState,
   threadId: string,
@@ -269,6 +283,10 @@ export class FencingService extends Context.Service<
     readonly setThreadFenced: (
       threadId: string,
       fenced: boolean,
+    ) => Effect.Effect<FencingSnapshot, FencingPersistenceError>;
+    readonly setProjectBot: (
+      projectId: string,
+      bot: boolean,
     ) => Effect.Effect<FencingSnapshot, FencingPersistenceError>;
     readonly resetThreadFence: (
       threadId: string,
@@ -388,6 +406,21 @@ function buildService(input: {
       mutate((state) => applySetProjectFenced(state, projectId, fenced)),
     setThreadFenced: (threadId, fenced) =>
       mutate((state) => applySetThreadFenced(state, threadId, fenced)),
+    // A write replaces an unreadable file and lifts its fail-closed state; only a privacy change may.
+    setProjectBot: (projectId, bot) =>
+      Ref.get(input.corruptRef).pipe(
+        Effect.flatMap((corrupt) =>
+          corrupt
+            ? Effect.fail(
+                new FencingPersistenceError({
+                  operation: "read",
+                  filePath: FENCING_FILE_NAME,
+                  cause: "The fencing file could not be read.",
+                }),
+              )
+            : mutate((state) => applySetProjectBot(state, projectId, bot)),
+        ),
+      ),
     resetThreadFence: (threadId) => mutate((state) => applyResetThreadFence(state, threadId)),
     isProviderPrivate: (providerInstanceId) =>
       Effect.all([Ref.get(input.stateRef), Ref.get(input.corruptRef), input.getProviderHints]).pipe(

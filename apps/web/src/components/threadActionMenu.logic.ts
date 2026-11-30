@@ -14,6 +14,8 @@ export type ThreadActionMenuId =
   | "unpin"
   | "fence"
   | "unfence"
+  | "move-to-bots"
+  | "move-to-threads"
   | "settle"
   | "unsettle"
   | "auto-settle"
@@ -111,6 +113,8 @@ export interface ThreadActionMenuState {
   } | null;
   readonly isPinned: boolean;
   readonly isFenced?: boolean;
+  /** Null or absent when the thread's project cannot move to the Bots tab. */
+  readonly isBot?: boolean | null;
   readonly isSettled: boolean;
   readonly autoSettleEnabled: boolean;
   readonly isSnoozed: boolean;
@@ -202,6 +206,21 @@ export function buildThreadActionMenuItems(
           state.isFenced
             ? { id: "unfence" as const, label: resolve(msg("Unfence thread")), icon: "lock-open" }
             : { id: "fence" as const, label: resolve(msg("Fence thread")), icon: "lock" },
+        ]
+      : []),
+    ...(state.isBot != null
+      ? [
+          state.isBot
+            ? {
+                id: "move-to-threads" as const,
+                label: resolve(msg("Move project to Threads")),
+                icon: "message-square",
+              }
+            : {
+                id: "move-to-bots" as const,
+                label: resolve(msg("Move project to Bots")),
+                icon: "bot",
+              },
         ]
       : []),
     ...(state.supports.settlement

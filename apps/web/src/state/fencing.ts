@@ -1,8 +1,10 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { useEffect } from "react";
 import { create } from "zustand";
 
+import { readLocalStorageValue, writeLocalStorageValue } from "../hooks/useLocalStorage";
 import { readDesktopPrimaryBearerToken } from "../environments/primary/desktopAuth";
 import { resolvePrimaryEnvironmentHttpUrl } from "../environments/primary/target";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -15,6 +17,8 @@ export interface FencingState {
   readonly fencedProjectIds: ReadonlyArray<string>;
   readonly fencedThreadIds: ReadonlyArray<string>;
   readonly unfencedThreadIds: ReadonlyArray<string>;
+  /** Absent from servers that predate the Bots tab. */
+  readonly botProjectIds?: ReadonlyArray<string>;
 }
 
 export interface FencingSnapshot {
@@ -169,12 +173,10 @@ async function resolveAuthorizationForEnvironment(
 async function fencingFetch(
   environmentId: EnvironmentId,
   init: RequestInit,
-  explicitBaseUrl?: string | null,
 ): Promise<FencingSnapshot | null> {
   const prepared = readConnectionForEnvironment(environmentId);
   const primaryEnvId = readPrimaryEnvironmentId();
   const baseUrl =
-    explicitBaseUrl ??
     prepared?.httpBaseUrl ??
     (primaryEnvId !== null && environmentId === primaryEnvId && typeof window !== "undefined"
       ? resolvePrimaryEnvironmentHttpUrl("/").replace(/\/+$/, "")
@@ -203,28 +205,76 @@ async function fencingFetch(
 
 const FAILED_RETRY_COOLDOWN_MS = 5_000;
 
+type BotProjectIdsByEnv = Readonly<Record<string, ReadonlyArray<string>>>;
+
+// Snapshots arrive after the thread list, and never from an offline machine, so the last known
+// marks keep its bots out of Threads meanwhile.
+const BOT_PROJECTS_KEY = "p3code:bot-projects";
+const BotProjectIdsByEnvSchema = Schema.Record(Schema.String, Schema.Array(Schema.String));
+const NO_BOT_PROJECTS: BotProjectIdsByEnv = {};
+
+function withBotProjects(
+  current: BotProjectIdsByEnv,
+  environmentId: EnvironmentId,
+  ids: ReadonlyArray<string>,
+): BotProjectIdsByEnv {
+  const previous = current[environmentId] ?? [];
+  if (previous.length === ids.length && previous.every((id, index) => id === ids[index])) {
+    return current;
+  }
+  const next = { ...current, [environmentId]: ids };
+  writeLocalStorageValue(BOT_PROJECTS_KEY, next, NO_BOT_PROJECTS, BotProjectIdsByEnvSchema);
+  return next;
+}
+
 interface FencingStoreState {
+  readonly botProjectIdsByEnv: BotProjectIdsByEnv;
   readonly snapshotsByEnv: Record<string, FencingSnapshot>;
   readonly loadedEnvs: Record<string, boolean>;
   readonly setSnapshot: (environmentId: EnvironmentId, snapshot: FencingSnapshot) => void;
 }
 
 const useFencingStore = create<FencingStoreState>((set) => ({
+  botProjectIdsByEnv: readLocalStorageValue(
+    BOT_PROJECTS_KEY,
+    NO_BOT_PROJECTS,
+    BotProjectIdsByEnvSchema,
+  ),
   snapshotsByEnv: {},
   loadedEnvs: {},
   setSnapshot: (environmentId, snapshot) =>
     set((prev) => ({
+      botProjectIdsByEnv: withBotProjects(
+        prev.botProjectIdsByEnv,
+        environmentId,
+        snapshot.state.botProjectIds ?? [],
+      ),
       snapshotsByEnv: { ...prev.snapshotsByEnv, [environmentId]: snapshot },
       loadedEnvs: { ...prev.loadedEnvs, [environmentId]: true },
     })),
 }));
 
 const inflightLoads = new Set<string>();
+// Each response carries the whole state, so an environment's requests run in order. A queued request
+// takes its URL and credentials together from the connection at the time it runs.
+const REQUEST_TIMEOUT_MS = 15_000;
+const requestQueueByEnv = new Map<string, Promise<unknown>>();
+
+function runInOrder(
+  environmentId: EnvironmentId,
+  request: () => Promise<FencingSnapshot | null>,
+): Promise<FencingSnapshot | null> {
+  const result = (requestQueueByEnv.get(environmentId) ?? Promise.resolve()).then(request);
+  requestQueueByEnv.set(
+    environmentId,
+    result.catch(() => null),
+  );
+  return result;
+}
 const lastFailureAtByEnv = new Map<string, number>();
 
 async function refreshFencingSnapshot(
   environmentId: EnvironmentId,
-  explicitBaseUrl?: string | null,
 ): Promise<FencingSnapshot | null> {
   if (inflightLoads.has(environmentId)) {
     return useFencingStore.getState().snapshotsByEnv[environmentId] ?? null;
@@ -235,14 +285,19 @@ async function refreshFencingSnapshot(
   }
   inflightLoads.add(environmentId);
   try {
-    const snapshot = await fencingFetch(environmentId, { method: "GET" }, explicitBaseUrl);
-    if (snapshot) {
-      lastFailureAtByEnv.delete(environmentId);
-      useFencingStore.getState().setSnapshot(environmentId, snapshot);
-    } else {
-      lastFailureAtByEnv.set(environmentId, Date.now());
-    }
-    return snapshot;
+    return await runInOrder(environmentId, async () => {
+      const snapshot = await fencingFetch(environmentId, {
+        method: "GET",
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      if (snapshot) {
+        lastFailureAtByEnv.delete(environmentId);
+        useFencingStore.getState().setSnapshot(environmentId, snapshot);
+      } else {
+        lastFailureAtByEnv.set(environmentId, Date.now());
+      }
+      return snapshot;
+    });
   } catch {
     lastFailureAtByEnv.set(environmentId, Date.now());
     return null;
@@ -270,7 +325,7 @@ export function useFencingSnapshot(environmentId: EnvironmentId | null): Fencing
     let cancelled = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     const attemptLoad = () => {
-      void refreshFencingSnapshot(environmentId, httpBaseUrl).then((result) => {
+      void refreshFencingSnapshot(environmentId).then((result) => {
         if (cancelled || result !== null) return;
         retryTimer = setTimeout(attemptLoad, FAILED_RETRY_COOLDOWN_MS);
       });
@@ -285,6 +340,14 @@ export function useFencingSnapshot(environmentId: EnvironmentId | null): Fencing
   return snapshot ?? EMPTY_FENCING_SNAPSHOT;
 }
 
+export function readBotProjectIdsByEnvironment(): BotProjectIdsByEnv {
+  return useFencingStore.getState().botProjectIdsByEnv;
+}
+
+export function useBotProjectIdsByEnvironment(): BotProjectIdsByEnv {
+  return useFencingStore((state) => state.botProjectIdsByEnv);
+}
+
 type FencingMutation =
   | {
       readonly action: "set_provider_private";
@@ -292,9 +355,17 @@ type FencingMutation =
       readonly isPrivate: boolean;
     }
   | { readonly action: "set_project_fenced"; readonly projectId: string; readonly fenced: boolean }
+  | { readonly action: "set_project_bot"; readonly projectId: string; readonly bot: boolean }
   | { readonly action: "set_thread_fenced"; readonly threadId: string; readonly fenced: boolean };
 
-async function mutateFencing(
+function mutateFencing(
+  environmentId: EnvironmentId,
+  mutation: FencingMutation,
+): Promise<FencingSnapshot | null> {
+  return runInOrder(environmentId, () => sendFencingMutation(environmentId, mutation));
+}
+
+async function sendFencingMutation(
   environmentId: EnvironmentId,
   mutation: FencingMutation,
 ): Promise<FencingSnapshot | null> {
@@ -302,6 +373,7 @@ async function mutateFencing(
     const snapshot = await fencingFetch(environmentId, {
       method: "POST",
       body: JSON.stringify(mutation),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     if (snapshot) {
       lastFailureAtByEnv.delete(environmentId);
@@ -339,4 +411,17 @@ export function setThreadFenced(environmentId: EnvironmentId, threadId: string, 
     threadId,
     fenced,
   });
+}
+
+export async function setProjectBot(
+  environmentId: EnvironmentId,
+  projectId: string,
+  bot: boolean,
+): Promise<boolean> {
+  const snapshot = await mutateFencing(environmentId, {
+    action: "set_project_bot",
+    projectId,
+    bot,
+  });
+  return snapshot !== null;
 }

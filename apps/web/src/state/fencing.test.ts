@@ -5,7 +5,12 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { primaryEnvironmentIdAtom } from "./primaryEnvironment";
 import { environmentSession } from "./session";
-import { isProviderPrivateInSnapshot, setProjectFenced } from "./fencing";
+import {
+  isProviderPrivateInSnapshot,
+  readBotProjectIdsByEnvironment,
+  setProjectBot,
+  setProjectFenced,
+} from "./fencing";
 
 const primaryEnv = EnvironmentId.make("env-primary");
 const remoteEnv = EnvironmentId.make("env-remote");
@@ -90,6 +95,40 @@ describe("web fencing state", () => {
     const headers = new Headers(init?.headers);
     expect(headers.get("Authorization")).toBe("Bearer remote-env-token");
     expect(getLocalToken).not.toHaveBeenCalled();
+  });
+
+  it("runs overlapping bot moves in order so a late response cannot drop a newer mark", async () => {
+    vi.spyOn(appAtomRegistry, "get").mockImplementation((atom: unknown) =>
+      atom === environmentSession.preparedConnectionValueAtom(remoteEnv)
+        ? Option.some({
+            environmentId: remoteEnv,
+            httpBaseUrl: "https://remote.example.test",
+            httpAuthorization: { _tag: "Bearer", token: "remote-env-token" },
+          })
+        : null,
+    );
+    const saved: string[] = [];
+    let releaseFirst = () => {};
+    const firstHeld = new Promise<void>((resolve) => (releaseFirst = resolve));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        saved.push(JSON.parse(String(init.body)).projectId);
+        const response = Response.json({
+          state: { botProjectIds: [...saved] },
+          defaultPrivateProviderInstanceIds: [],
+        });
+        if (saved.length === 1) await firstHeld;
+        return response;
+      }),
+    );
+
+    const first = setProjectBot(remoteEnv, "bot-a", true);
+    const second = setProjectBot(remoteEnv, "bot-b", true);
+    releaseFirst();
+
+    expect(await Promise.all([first, second])).toEqual([true, true]);
+    expect(readBotProjectIdsByEnvironment()[remoteEnv]).toEqual(["bot-a", "bot-b"]);
   });
 
   it("refuses to send the primary desktop bearer to a remote DPoP environment", async () => {

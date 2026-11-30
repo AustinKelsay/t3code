@@ -329,4 +329,40 @@ describe("FencingService", () => {
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect("marks a bot project without fencing it, and keeps the mark across a reload", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const tempBase = yield* fs.makeTempDirectoryScoped({ prefix: "t3-fencing-bot-test-" });
+        const fencingLayer = FencingService.layer.pipe(
+          Layer.provide(ServerConfig.ServerConfig.layerTest(tempBase, tempBase)),
+          Layer.provide(NodeServices.layer),
+        );
+        const fenced = yield* Effect.gen(function* () {
+          const fencing = yield* FencingService.FencingService;
+          yield* fencing.setProjectBot("project-bot", true);
+          yield* fencing.setProjectBot("project-moved-out", true);
+          yield* fencing.setProjectBot("project-moved-out", false);
+          return yield* fencing.isProjectFenced("project-bot");
+        }).pipe(Effect.provide(fencingLayer));
+        assert.equal(fenced, false);
+
+        const reloaded = yield* Effect.gen(function* () {
+          const fencing = yield* FencingService.FencingService;
+          return yield* fencing.getState;
+        }).pipe(Effect.provide(fencingLayer));
+        assert.deepEqual(reloaded.botProjectIds, ["project-bot"]);
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("refuses to mark a bot while fencing.json is corrupt, so it stays fail-closed", () =>
+    Effect.gen(function* () {
+      const fencing = yield* FencingService.FencingService;
+      const result = yield* Effect.exit(fencing.setProjectBot("project-bot", true));
+      assert.equal(result._tag, "Failure");
+      assert.equal(yield* fencing.isProjectFenced("project-anything"), true);
+    }).pipe(Effect.provide(FencingService.FencingService.layerTest({}, [], { corrupt: true }))),
+  );
 });
