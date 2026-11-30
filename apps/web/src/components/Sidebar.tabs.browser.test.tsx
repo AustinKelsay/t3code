@@ -1,6 +1,12 @@
 import appCss from "../index.css?inline";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { EnvironmentId, ProjectId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  RunId,
+  ThreadId,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -134,6 +140,41 @@ describe("sidebar Bots tab", () => {
     await expect.element(row("otherbot on its server")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Show less" }));
     await expect.element(row("otherbot on its server")).not.toBeInTheDocument();
+  });
+
+  it("lists the bot that was last active first, above one dragged into place", async () => {
+    setUp();
+    const bot = (projectId: string, hour: string, activeOrderKey: string | null) => ({
+      ...thread(mac, projectId, projectId, false),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      activeOrderKey,
+      latestRun: {
+        runId: RunId.make(`${projectId}-run`),
+        status: "completed" as const,
+        requestedAt: `2026-01-02T${hour}:00:00.000Z`,
+        startedAt: `2026-01-02T${hour}:00:00.000Z`,
+        completedAt: `2026-01-02T${hour}:30:00.000Z`,
+        assistantMessageId: null,
+      },
+    });
+    const botOrder = () =>
+      [...document.querySelectorAll('[data-testid="sidebar-row-bot"]')].map(
+        (element) => element.textContent?.match(/mybot|otherbot/)?.[0],
+      );
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      bot("mybot", "01", "n"),
+      bot("otherbot", "02", null),
+    ]);
+    await using screen = await render(tree());
+    await userEvent.click(screen.getByRole("button", { name: "Bots" }));
+    await expect.poll(botOrder).toEqual(["otherbot", "mybot"]);
+
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      bot("mybot", "03", "n"),
+      bot("otherbot", "02", null),
+    ]);
+    await screen.rerender(tree());
+    await expect.poll(botOrder).toEqual(["mybot", "otherbot"]);
   });
 
   it("follows the open thread into its tab, including a folded bot thread", async () => {
