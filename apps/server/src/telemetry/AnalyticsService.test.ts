@@ -260,6 +260,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
       }),
   );
 
+  it.effect("sends nothing by default in P3 Code unless T3CODE_TELEMETRY_ENABLED opts in", () =>
+    Effect.gen(function* () {
+      const batches = yield* sendFor(1, respondWithStatus(204), recordTwentyEvents, undefined, {});
+      assert.deepEqual(batches, []);
+    }),
+  );
+
   it.effect("shutdown stops waiting for a telemetry endpoint that never answers", () =>
     Effect.gen(function* () {
       const scope = yield* Scope.make();

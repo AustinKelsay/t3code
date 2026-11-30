@@ -134,12 +134,17 @@ DMG_PATH="$REPO_ROOT/release/P3-Code-${VERSION}-arm64.dmg"
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
   echo "==> Building P3 Code v${VERSION} at $(git rev-parse --short HEAD)..."
 
-  echo "==> Running fencing, Bots-tab, MCP, and update guardrail test suites..."
+  echo "==> Running fencing, telemetry, Bots-tab, MCP, and update guardrail test suites..."
   vp test run \
     apps/server/src/fencing/FencingService.test.ts \
     apps/web/src/state/fencing.test.ts \
     apps/server/src/policy/managedUpdates.test.ts \
     apps/desktop/src/updates/DesktopUpdates.test.ts \
+    apps/server/src/telemetry/AnalyticsService.test.ts \
+    packages/shared/src/otelEnvironment.test.ts \
+    apps/server/src/cloud/relayTracing.test.ts \
+    apps/desktop/src/ipc/methods/window.test.ts \
+    apps/server/src/feedback/FeedbackService.test.ts \
     apps/web/src/components/sidebar/sidebarTabs.logic.test.ts \
     apps/web/src/components/Sidebar.tabs.browser.test.tsx \
     apps/server/src/mcp/McpHttpServer.test.ts \

@@ -26,6 +26,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import * as Fencing from "../fencing/FencingService.ts";
 import * as ToolFailures from "../mcp/ToolFailures.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -851,5 +852,31 @@ it.effect("Send refuses while Off and closes the card; When I ask and Automatic 
       expect((yield* Queue.take(cards)).feedbackStatus).toBe("sent");
       expect(yield* Ref.get(events)).toHaveLength(1);
     }).pipe(Effect.provide(layer));
+  }),
+);
+it.effect("refuses agent feedback from fenced threads even when agent feedback is enabled", () =>
+  Effect.gen(function* () {
+    const { mode, events, layer } = yield* harness;
+    const fencedLayer = layer.pipe(
+      Layer.provideMerge(
+        Layer.mock(Fencing.FencingService)({
+          resolveThreadFence: () => Effect.succeed({ fenced: true, reason: "thread" }),
+        }),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const feedback = yield* Feedback.FeedbackService;
+      yield* Ref.set(mode, "auto");
+      expect(yield* Effect.result(feedback.submit(input, fromThread))).toMatchObject({
+        _tag: "Failure",
+        failure: { _tag: "FeedbackOffError" },
+      });
+      expect(yield* Effect.result(feedback.submit(requested, fromThread))).toMatchObject({
+        _tag: "Failure",
+        failure: { _tag: "FeedbackOffError" },
+      });
+      expect(yield* listFeedbackReports).toEqual([]);
+      expect(yield* Ref.get(events)).toEqual([]);
+    }).pipe(Effect.provide(fencedLayer));
   }),
 );

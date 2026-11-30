@@ -10,6 +10,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as ToolFailures from "../mcp/ToolFailures.ts";
+import { isFencingConfigured, resolveThreadFenceIfConfigured } from "../fencing/FencingService.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as Projects from "../project/ProjectService.ts";
 import * as Providers from "../provider/ProviderRegistry.ts";
@@ -21,7 +22,7 @@ import {
   type FeedbackInput,
   type FeedbackLimitError,
   type FeedbackNotRequestedError,
-  type FeedbackOffError,
+  FeedbackOffError,
   type FeedbackReport,
   type FeedbackSource,
   FeedbackStorageError,
@@ -102,6 +103,14 @@ const make = Effect.fn("FeedbackService.make")(function* (
         ? undefined
         : ((yield* threads.getThreadShell(caller.threadId).pipe(Effect.mapError(storageError))) ??
           undefined);
+    if (caller.threadId !== undefined) {
+      if (thread === undefined && (yield* isFencingConfigured)) {
+        return yield* new FeedbackOffError({});
+      }
+      if (thread !== undefined && (yield* resolveThreadFenceIfConfigured(thread)).fenced) {
+        return yield* new FeedbackOffError({});
+      }
+    }
     const project =
       thread === undefined
         ? undefined
