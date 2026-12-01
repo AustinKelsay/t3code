@@ -2,6 +2,7 @@ import { msg } from "gt-react";
 import type { EnvironmentId } from "@t3tools/contracts";
 
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
+import { getClientSettings, useClientSettings } from "../hooks/useSettings";
 import { m } from "../i18n/messages";
 import { readProjects } from "./entities";
 import {
@@ -11,17 +12,23 @@ import {
 } from "./fencing";
 import { resolveBotByProjectKey, type BotProject } from "../components/sidebar/sidebarTabs.logic";
 
+const EMPTY_BOT_BY_PROJECT_KEY: ReadonlyMap<string, string> = new Map();
+
 export function useBotByProjectKey(
   projects: ReadonlyArray<BotProject>,
 ): ReadonlyMap<string, string> {
-  return resolveBotByProjectKey(projects, useBotProjectIdsByEnvironment());
+  const sidebarBotsTabEnabled = useClientSettings((s) => s.sidebarBotsTabEnabled);
+  const botProjectIdsByEnvironment = useBotProjectIdsByEnvironment();
+  if (!sidebarBotsTabEnabled) return EMPTY_BOT_BY_PROJECT_KEY;
+  return resolveBotByProjectKey(projects, botProjectIdsByEnvironment);
 }
 
-/** Null when the project cannot move to Bots, such as the No project folder. */
+/** Null when the Bots tab is off or the project cannot move to Bots, such as the No project folder. */
 export function readProjectIsBot(
   projects: ReadonlyArray<BotProject>,
   project: { readonly environmentId: EnvironmentId; readonly projectId: string },
 ): boolean | null {
+  if (!getClientSettings().sidebarBotsTabEnabled) return null;
   const target = projects.find(
     (candidate) =>
       candidate.environmentId === project.environmentId && candidate.id === project.projectId,

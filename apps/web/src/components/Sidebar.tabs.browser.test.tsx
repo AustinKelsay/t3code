@@ -1,10 +1,12 @@
 import appCss from "../index.css?inline";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  DEFAULT_CLIENT_SETTINGS,
   EnvironmentId,
   ProjectId,
   RunId,
   ThreadId,
+  type LocalApi,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -12,14 +14,20 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../test/render";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
+import {
+  __resetClientSettingsPersistenceForTests,
+  __setClientSettingsForTests,
+  persistClientSettingsPatch,
+} from "../hooks/useSettings";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
+import { readLocalApi } from "../localApi";
 import { useProjects, useQuietThreadShells } from "../state/entities";
 import {
   useConnectedEnvironmentIds,
   useEnvironmentIdentities,
   usePrimaryEnvironmentId,
 } from "../state/environments";
-import { useBotProjectIdsByEnvironment } from "../state/fencing";
+import { readBotProjectIdsByEnvironment, useBotProjectIdsByEnvironment } from "../state/fencing";
 import { makeThreadFixture } from "../test-fixtures";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
@@ -30,6 +38,7 @@ vi.mock("../state/environments", { spy: true });
 vi.mock("../state/fencing", { spy: true });
 vi.mock("../hooks/useHandleNewThread", { spy: true });
 vi.mock("../hooks/useThreadRouteTarget", { spy: true });
+vi.mock("../localApi", { spy: true });
 vi.mock("./sidebar/SidebarChrome", () => ({
   SidebarChromeHeader: () => null,
   SidebarChromeFooter: () => null,
@@ -92,8 +101,12 @@ const codeRef = scopeThreadRef(mac, ThreadId.make("code-thread"));
 const row = (title: string) =>
   page.getByRole("button", { name: new RegExp(`^${title}, `) }).first();
 
-function setUp() {
+function setUp(options?: { readonly sidebarBotsTabEnabled?: boolean }) {
   localStorage.clear();
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    sidebarBotsTabEnabled: options?.sidebarBotsTabEnabled ?? true,
+  });
   vi.mocked(useProjects).mockReturnValue(projects);
   vi.mocked(useQuietThreadShells).mockReturnValue(threads);
   vi.mocked(usePrimaryEnvironmentId).mockReturnValue(mac);
@@ -103,6 +116,7 @@ function setUp() {
     { environmentId: studio, label: "studio" },
   ] as ReturnType<typeof useEnvironmentIdentities>);
   vi.mocked(useBotProjectIdsByEnvironment).mockReturnValue({ mac: ["mybot", "otherbot"] });
+  vi.mocked(readBotProjectIdsByEnvironment).mockReturnValue({ mac: ["mybot", "otherbot"] });
   vi.mocked(useHandleNewThread).mockReturnValue({
     activeDraftThread: null,
     activeThread: null,
@@ -113,11 +127,74 @@ function setUp() {
     routeThreadRef: codeRef,
   });
   openRoute(codeRef);
+  return {
+    [Symbol.dispose]() {
+      __resetClientSettingsPersistenceForTests();
+    },
+  };
 }
 
 describe("sidebar Bots tab", () => {
+  it("hides the Bots tab and renders bot threads normally when disabled by default", async () => {
+    using _setup = setUp({ sidebarBotsTabEnabled: DEFAULT_CLIENT_SETTINGS.sidebarBotsTabEnabled });
+    await using screen = await render(tree());
+    await expect.element(row("Fix composer paste bug")).toBeInTheDocument();
+    await expect.element(row("mybot")).toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "Bots" })).not.toBeInTheDocument();
+    expect(document.querySelectorAll('[data-testid="sidebar-row-bot"]')).toHaveLength(0);
+  });
+
+  it("falls back to Threads when toggled off while viewing the Bots tab", async () => {
+    using _setup = setUp();
+    await using screen = await render(tree());
+    await userEvent.click(screen.getByRole("button", { name: "Bots" }));
+    await expect.element(row("mybot")).toBeInTheDocument();
+    await expect.element(row("Fix composer paste bug")).not.toBeInTheDocument();
+
+    await persistClientSettingsPatch({ sidebarBotsTabEnabled: false }, async () => undefined);
+    await expect.element(screen.getByRole("button", { name: "Bots" })).not.toBeInTheDocument();
+    await expect.element(row("Fix composer paste bug")).toBeInTheDocument();
+    await expect.element(row("mybot")).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-testid="sidebar-row-bot"]')).toHaveLength(0);
+  });
+
+  it("omits bot move items from thread context menus when disabled and shows them when enabled", async () => {
+    using _setup = setUp({ sidebarBotsTabEnabled: false });
+    const show = vi.fn().mockResolvedValue(null);
+    vi.mocked(readLocalApi).mockReturnValue({ contextMenu: { show } } as unknown as LocalApi);
+    await using screen = await render(tree());
+
+    const menuItemIds = () =>
+      (show.mock.lastCall?.[0] as ReadonlyArray<{ id: string }> | undefined)?.map(
+        (item) => item.id,
+      ) ?? [];
+
+    await userEvent.click(row("Fix composer paste bug"), { button: "right" });
+    await vi.waitFor(() => expect(show).toHaveBeenCalledTimes(1));
+    expect(menuItemIds()).not.toContain("move-to-bots");
+    expect(menuItemIds()).not.toContain("move-to-threads");
+
+    await userEvent.click(row("mybot"), { button: "right" });
+    await vi.waitFor(() => expect(show).toHaveBeenCalledTimes(2));
+    expect(menuItemIds()).not.toContain("move-to-bots");
+    expect(menuItemIds()).not.toContain("move-to-threads");
+
+    await persistClientSettingsPatch({ sidebarBotsTabEnabled: true }, async () => undefined);
+    await expect.element(screen.getByRole("button", { name: "Bots" })).toBeInTheDocument();
+
+    await userEvent.click(row("Fix composer paste bug"), { button: "right" });
+    await vi.waitFor(() => expect(show).toHaveBeenCalledTimes(3));
+    expect(menuItemIds()).toContain("move-to-bots");
+
+    await userEvent.click(screen.getByRole("button", { name: "Bots" }));
+    await expect.element(row("mybot")).toBeInTheDocument();
+    await userEvent.click(row("mybot"), { button: "right" });
+    await vi.waitFor(() => expect(show).toHaveBeenCalledTimes(4));
+    expect(menuItemIds()).toContain("move-to-threads");
+  });
+
   it("shows no tabs until a project is a bot", async () => {
-    setUp();
+    using _setup = setUp();
     vi.mocked(useBotProjectIdsByEnvironment).mockReturnValue({});
     await using screen = await render(tree());
     await expect.element(row("mybot")).toBeInTheDocument();
@@ -125,7 +202,7 @@ describe("sidebar Bots tab", () => {
   });
 
   it("keeps bots out of Threads and lists each bot once in Bots", async () => {
-    setUp();
+    using _setup = setUp();
     await using screen = await render(tree());
     await expect.element(row("Fix composer paste bug")).toBeInTheDocument();
     await expect.element(row("mybot")).not.toBeInTheDocument();
@@ -143,7 +220,7 @@ describe("sidebar Bots tab", () => {
   });
 
   it("lists the bot that was last active first, above one dragged into place", async () => {
-    setUp();
+    using _setup = setUp();
     const bot = (projectId: string, hour: string, activeOrderKey: string | null) => ({
       ...thread(mac, projectId, projectId, false),
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -178,7 +255,7 @@ describe("sidebar Bots tab", () => {
   });
 
   it("follows the open thread into its tab, including a folded bot thread", async () => {
-    setUp();
+    using _setup = setUp();
     await using screen = await render(tree());
     openRoute(scopeThreadRef(studio, ThreadId.make("otherbot-server-thread")));
     await screen.rerender(tree());
@@ -190,7 +267,7 @@ describe("sidebar Bots tab", () => {
   });
 
   it("searches only the open tab, reaching folded bot threads", async () => {
-    setUp();
+    using _setup = setUp();
     await using screen = await render(tree());
     await userEvent.click(screen.getByRole("button", { name: "Bots" }));
     await userEvent.fill(screen.getByRole("combobox", { name: "Search threads" }), "o");

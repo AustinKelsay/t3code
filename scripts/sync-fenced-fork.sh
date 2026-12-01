@@ -150,6 +150,7 @@ if [[ "$SKIP_BUILD" -eq 0 ]]; then
     apps/desktop/src/ipc/methods/window.test.ts \
     apps/server/src/feedback/FeedbackService.test.ts \
     apps/web/src/components/sidebar/sidebarTabs.logic.test.ts \
+    apps/web/src/state/botProjects.test.ts \
     apps/web/src/components/Sidebar.tabs.browser.test.tsx \
     apps/server/src/mcp/McpHttpServer.test.ts \
     apps/server/src/mcp/toolkits/project/handlers.test.ts \

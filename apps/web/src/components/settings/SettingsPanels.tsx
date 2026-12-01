@@ -563,6 +563,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.sidebarWorkingShelfEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled
       ? [gt`Working section`]
       : []),
+    ...(settings.sidebarBotsTabEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarBotsTabEnabled
+      ? [gt("Bots tab")]
+      : []),
     ...(settings.sidebarAutoSettleAfterDays !== DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays
       ? [gt`Auto-settle inactive threads`]
       : []),
@@ -760,6 +763,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       sidebarProjectGroupingMode: DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode,
       sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
       sidebarWorkingShelfEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled,
+      sidebarBotsTabEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarBotsTabEnabled,
       sidebarAutoSettleAfterDays: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays,
       sidebarAutoSettleKeepPullRequests: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleKeepPullRequests,
       sidebarAutoSettleOnMerge: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge,
@@ -1008,6 +1012,36 @@ export function GeneralSettingsPanel() {
                 updateSettings({ sidebarWorkingShelfEnabled: Boolean(checked) })
               }
               aria-label={gt`Working section`}
+            />
+          }
+        />
+        <SettingsRow
+          {...setting("bots-tab")}
+          description={
+            <T>
+              Show a dedicated Bots tab in the sidebar and allow moving projects into it from thread
+              menus. The tab appears once a project is moved to Bots.
+            </T>
+          }
+          resetAction={
+            settings.sidebarBotsTabEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarBotsTabEnabled ? (
+              <SettingResetButton
+                ariaLabel={gt("Reset Bots tab to default")}
+                onClick={() =>
+                  updateSettings({
+                    sidebarBotsTabEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarBotsTabEnabled,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.sidebarBotsTabEnabled}
+              onCheckedChange={(checked) =>
+                updateSettings({ sidebarBotsTabEnabled: Boolean(checked) })
+              }
+              aria-label={gt("Bots tab")}
             />
           }
         />
