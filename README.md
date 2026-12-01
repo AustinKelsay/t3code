@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./docs/p3code/p3-icon-192.png" width="80" height="80" alt="P3 Code icon" />
+</p>
+
 <h1 align="center">P3 Code</h1>
 
 <p align="center">
