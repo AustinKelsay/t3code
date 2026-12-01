@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
-import { NonBlankString, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { NonBlankString, ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 export const CloudSpeechApiKey = TrimmedNonEmptyString.check(
   Schema.isMaxLength(4096),
@@ -300,6 +300,10 @@ export const SpeechTranscriptionOptions = Schema.Struct({
   /** Preserve this cue for separately consented transcript cleanup. */
   speechCorrectionWord: Schema.optionalKey(SpeechCorrectionCue),
   speechSilenceFiltering: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** Fencing metadata from the originating draft so cloud transcription/cleanup cannot leak fenced data. */
+  fenced: Schema.optionalKey(Schema.Boolean),
+  projectId: Schema.optionalKey(ProjectId),
+  threadId: Schema.optionalKey(ThreadId),
 });
 export type SpeechTranscriptionOptions = typeof SpeechTranscriptionOptions.Type;
 export const DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS: SpeechTranscriptionOptions = {
@@ -326,6 +330,9 @@ export const EnvironmentSpeechPostProcessingRequest = Schema.Struct({
     text: Schema.String.check(Schema.isMaxLength(100_000)),
     selection: Schema.Struct({ start: Schema.Number, end: Schema.Number }),
   }),
+  fenced: Schema.optionalKey(Schema.Boolean),
+  projectId: Schema.optionalKey(ProjectId),
+  threadId: Schema.optionalKey(ThreadId),
 });
 export type EnvironmentSpeechPostProcessingRequest =
   typeof EnvironmentSpeechPostProcessingRequest.Type;

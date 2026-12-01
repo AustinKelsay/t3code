@@ -14,10 +14,12 @@ import type {
   ClientSettings,
   EnvironmentId,
   EnvironmentSpeechStatus,
+  ProjectId,
   SpeechCustomWords,
   SpeechPostProcessingOptions,
   SpeechStreamText,
   SpeechTranscriptionOptions,
+  ThreadId,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS, EnvironmentInternalError } from "@t3tools/contracts";
 import { resolveSpeechVocabulary } from "@t3tools/shared/speech";
@@ -47,6 +49,9 @@ type DraftInput = {
 /** What a recording needs from its editor, read once when it starts. */
 export type VoiceRecordingContext = {
   readonly environmentId: EnvironmentId;
+  readonly projectId?: ProjectId | null | undefined;
+  readonly threadId?: ThreadId | null | undefined;
+  readonly fenced?: boolean | undefined;
   readonly projectName: string | null;
   readonly projectWords: SpeechCustomWords;
   readonly clientSettings: ClientSettings;
@@ -132,6 +137,11 @@ export class VoiceInputSession {
           readonly cleanup: SpeechPostProcessingOptions | null;
           readonly cleanupGrant: string | null;
           readonly cleanupPrepared: PreparedConnection | null;
+          readonly fencing: {
+            readonly fenced?: boolean | undefined;
+            readonly projectId?: ProjectId | undefined;
+            readonly threadId?: ThreadId | undefined;
+          };
         }
       | undefined;
     const platformInput = {
@@ -152,9 +162,15 @@ export class VoiceInputSession {
           project: context.projectWords,
           hints: [cue, context.projectName ?? ""],
         });
+        const fencing = {
+          ...(context.fenced !== undefined ? { fenced: context.fenced } : {}),
+          ...(context.projectId ? { projectId: context.projectId } : {}),
+          ...(context.threadId ? { threadId: context.threadId } : {}),
+        };
         recordingPreferences = {
           cleanupGrant,
           cleanupPrepared: context.cleanupPrepared,
+          fencing,
           cleanup: cleanupEnabled
             ? {
                 speechCustomWords,
@@ -171,6 +187,7 @@ export class VoiceInputSession {
           speechRemoveFillerWords: settings.speechRemoveFillerWords,
           ...(cue.trim() ? { speechCorrectionWord: cue } : {}),
           speechSilenceFiltering: settings.speechSilenceFiltering,
+          ...fencing,
         };
       },
       getMicrophoneId: chooseRecordingMicrophone,
@@ -214,6 +231,7 @@ export class VoiceInputSession {
           cleanupContext(options.draft),
           preferences.cleanup,
           () => hasAudioConsent() && preferences.cleanupGrant === readCleanupGrant(),
+          preferences.fencing,
         ),
         options,
       ).then((result) => result.text);

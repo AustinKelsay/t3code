@@ -138,6 +138,10 @@ if [[ "$SKIP_BUILD" -eq 0 ]]; then
   vp test run \
     apps/server/src/fencing/FencingService.test.ts \
     apps/web/src/state/fencing.test.ts \
+    apps/server/src/textGeneration/TextGeneration.fencing.test.ts \
+    apps/server/src/speech/postProcessing.test.ts \
+    apps/server/src/speech/http.test.ts \
+    packages/provider-core/src/server/instanceEnvironment.test.ts \
     apps/server/src/policy/managedUpdates.test.ts \
     apps/desktop/src/updates/DesktopUpdates.test.ts \
     apps/server/src/telemetry/AnalyticsService.test.ts \
@@ -148,6 +152,8 @@ if [[ "$SKIP_BUILD" -eq 0 ]]; then
     apps/web/src/components/sidebar/sidebarTabs.logic.test.ts \
     apps/web/src/components/Sidebar.tabs.browser.test.tsx \
     apps/server/src/mcp/McpHttpServer.test.ts \
+    apps/server/src/mcp/toolkits/project/handlers.test.ts \
+    apps/server/src/mcp/toolkits/environment/handlers.test.ts \
     apps/server/src/provider/AgentContextBudget.test.ts
 
   echo "==> Building desktop, server, and web bundles..."

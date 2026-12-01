@@ -52,8 +52,11 @@ import { firstLineTitle } from "../../firstLineTitle.ts";
 import { newCommandId, readCaller, resolveProjectId, unavailable } from "../../threadAccess.ts";
 import {
   assertCanAccessProjectIfConfigured,
+  assertCanCrossToCloudFromFencedIfConfigured,
   isCallerPrivateIfConfigured,
+  isFencingConfigured,
   isProjectFencedIfConfigured,
+  resolveThreadFenceIfConfigured,
 } from "../../../fencing/FencingService.ts";
 import { ProjectToolkit } from "./tools.ts";
 
@@ -294,6 +297,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 ),
               )).projectId
             : yield* resolveProjectId(context, input.projectId);
+        yield* assertCanAccessProjectIfConfigured(scope, projectId);
         // A retry of an accepted launch replays it: it keeps the model it started
         // with and skips the checks only a new launch needs, which the project
         // may no longer pass, such as a base branch deleted since.
@@ -480,6 +484,23 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               )
             : runtimeMode;
         if (!replaying) {
+          if (yield* isFencingConfigured) {
+            let sourceFenced = yield* isProjectFencedIfConfigured(projectId);
+            if (!sourceFenced && scope.thread !== undefined) {
+              const callerShell = yield* context.threads
+                .getThreadShell(scope.thread.threadId)
+                .pipe(Effect.orElseSucceed(() => null));
+              sourceFenced =
+                callerShell === null
+                  ? true
+                  : (yield* resolveThreadFenceIfConfigured(callerShell)).fenced;
+            }
+            yield* assertCanCrossToCloudFromFencedIfConfigured({
+              sourceFenced,
+              targetProviderInstanceId: modelSelection.instanceId,
+              allowCloudFromFenced: input.allowCloudFromFenced,
+            });
+          }
           const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
           startedRuntimeMode = yield* resolveRuntimeMode(startedRuntimeMode, input.runtimeMode, {
             modelSelection,
@@ -564,13 +585,14 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
     (input) => input,
     (input, { runtimeMode, interactionMode, linkOrigin }) =>
       Effect.gen(function* () {
-        // The receiving half of a move, which only arrives over a link.
         const scope = yield* McpInvocationContext.McpInvocationContext;
+        // The receiving half of a move, which only arrives over a link.
         if (scope.client?.linked !== true)
           return yield* new OrchestratorMcpFailure({
             code: "capability_denied",
             message: "Only a linked environment moving a thread here can import one.",
           });
+        yield* assertCanAccessProjectIfConfigured(scope, input.projectId);
         if (input.messages.some((message) => Option.isNone(DateTime.make(message.createdAt))))
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
@@ -665,12 +687,18 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       const cursor = input.cursor ?? 0;
       const limit = input.limit ?? 20;
       const callerPrivate = yield* isCallerPrivateIfConfigured(scope);
+      const formatProject = yield* withSavedProjectSettings;
       if (callerPrivate) {
         // Identities are resolved: linked environments find this side's project by repository.
         const page = yield* projects.listPage({ cursor, limit }).pipe(Effect.mapError(unavailable));
+        const projectsWithFence = yield* Effect.forEach(page.projects, (project) =>
+          isProjectFencedIfConfigured(project.id).pipe(
+            Effect.map((fenced) => ({ ...formatProject(project), fenced })),
+          ),
+        );
         return {
           ...page,
-          projects: page.projects.map(yield* withSavedProjectSettings),
+          projects: projectsWithFence,
         };
       }
       // Filter fenced projects before paginating so hidden projects never leave empty pages or misleading cursors.
@@ -690,7 +718,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       const slice = visible.slice(cursor, cursor + limit);
       const nextCursor = cursor + limit < visible.length ? cursor + limit : null;
       return {
-        projects: slice.map(yield* withSavedProjectSettings),
+        projects: slice.map((project) => ({ ...formatProject(project), fenced: false })),
         total: visible.length,
         nextCursor,
       };
@@ -707,7 +735,8 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           code: "invalid_request",
           message: "The project was not found.",
         });
-      return (yield* withSavedProjectSettings)(result.value);
+      const fenced = yield* isProjectFencedIfConfigured(result.value.id);
+      return { ...(yield* withSavedProjectSettings)(result.value), fenced };
     }),
   ),
   t3_project_create: McpToolAccess.writesEnvironment(
@@ -773,6 +802,8 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
   ),
   t3_project_update: McpToolAccess.writesEnvironment((input) =>
     Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      yield* assertCanAccessProjectIfConfigured(scope, input.projectId);
       const projects = yield* Project.ProjectService;
       const updated = yield* projects
         .update({ ...input, commandId: yield* newCommandId() })
@@ -782,6 +813,8 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
   ),
   t3_project_delete: McpToolAccess.writesEnvironment((input) =>
     Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      yield* assertCanAccessProjectIfConfigured(scope, input.projectId);
       const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
       if (yield* folders.isScratchProject(input.projectId))
         return yield* new OrchestratorMcpFailure({

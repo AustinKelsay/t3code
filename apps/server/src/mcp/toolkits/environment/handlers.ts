@@ -19,6 +19,7 @@ import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { readCaller, unavailable } from "../../threadAccess.ts";
+import { assertCanAccessProjectIfConfigured } from "../../../fencing/FencingService.ts";
 import { EnvironmentToolkit } from "./tools.ts";
 
 export function preferences(settings: ServerSettings) {
@@ -315,9 +316,11 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
   ),
   t3_mcp_servers_read: McpToolAccess.reads(({ projectId }) =>
     Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
       const { settings } = yield* access;
       const current = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
       if (projectId === undefined) return mcpServersView(current.mcpServers);
+      yield* assertCanAccessProjectIfConfigured(scope, projectId);
       yield* requireProject(projectId);
       return mcpServersView(current.projectSettingsOverrides[projectId]?.mcpServers ?? {});
     }),
@@ -331,6 +334,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         const { settings } = yield* access;
         const current = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
         if (projectId !== undefined) {
+          yield* assertCanAccessProjectIfConfigured(scope, projectId);
           yield* requireProject(projectId);
           const entry =
             server === null

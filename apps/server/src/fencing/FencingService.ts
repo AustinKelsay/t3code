@@ -1,6 +1,6 @@
 import {
+  ModelSelection,
   OrchestratorMcpFailure,
-  type ModelSelection,
   type ProjectId,
   type ProviderInstanceId,
   type ThreadId,
@@ -19,6 +19,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as ServerConfig from "../config.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
 
 export const FENCING_FILE_NAME = "fencing.json";
 
@@ -60,6 +61,10 @@ export const FencingStateSchema = Schema.Struct({
   botProjectIds: Schema.optional(Schema.Array(Schema.String)).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
+  // Dedicated private model override for background text generation on fenced threads/projects.
+  privateTextGenerationModelSelection: Schema.optional(Schema.NullOr(ModelSelection)).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
 });
 
 export type FencingState = typeof FencingStateSchema.Type;
@@ -71,12 +76,14 @@ const EMPTY_FENCING_STATE: FencingState = {
   fencedThreadIds: [],
   unfencedThreadIds: [],
   botProjectIds: [],
+  privateTextGenerationModelSelection: null,
 };
 
 export interface ProviderPrivacyHint {
   readonly instanceId: string;
   readonly displayName?: string | undefined;
   readonly driver?: string | undefined;
+  readonly baseUrl?: string | undefined;
 }
 
 export interface FencableThread {
@@ -113,10 +120,62 @@ const KNOWN_CLOUD_DRIVERS: ReadonlySet<string> = new Set([
 const KNOWN_CLOUD_INSTANCE_PATTERN =
   /^(?:codex|claudeagent|antigravity|opencode|grok|cursor)(?:$|[_\-.:])/i;
 
-/** Every provider except the explicit cloud providers defaults to private (fenced). */
+/** Known cloud API host suffixes for standalone text generators (default non-private). */
+const KNOWN_CLOUD_TEXT_GENERATOR_HOST_SUFFIXES: ReadonlyArray<string> = [
+  "openai.com",
+  "anthropic.com",
+  "openrouter.ai",
+  "groq.com",
+  "googleapis.com",
+  "x.ai",
+  "mistral.ai",
+  "together.xyz",
+  "fireworks.ai",
+  "deepseek.com",
+  "perplexity.ai",
+  "cohere.com",
+  "cohere.ai",
+  "cerebras.ai",
+  "sambanova.ai",
+  "moonshot.cn",
+  "moonshot.ai",
+  "minimax.chat",
+  "minimaxi.com",
+  "z.ai",
+  "bigmodel.cn",
+  "aliyuncs.com",
+  "openai.azure.com",
+  "inference.ai.azure.com",
+  "models.github.ai",
+  "githubcopilot.com",
+  "amazonaws.com",
+  "baseten.co",
+  "replicate.com",
+  "novita.ai",
+  "hyperbolic.xyz",
+  "deepinfra.com",
+  "siliconflow.cn",
+  "chutes.ai",
+];
+
+function isKnownCloudBaseUrl(baseUrl: string): boolean {
+  try {
+    const hostname = new URL(baseUrl).hostname.toLowerCase();
+    return KNOWN_CLOUD_TEXT_GENERATOR_HOST_SUFFIXES.some(
+      (suffix) => hostname === suffix || hostname.endsWith(`.${suffix}`),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Every provider except the explicit cloud providers/hosts defaults to private (fenced). */
 function isDefaultPrivateProvider(hint: ProviderPrivacyHint): boolean {
   if (hint.driver && KNOWN_CLOUD_DRIVERS.has(hint.driver)) {
     return false;
+  }
+  if (hint.baseUrl) {
+    return !isKnownCloudBaseUrl(hint.baseUrl);
   }
   if (KNOWN_CLOUD_INSTANCE_PATTERN.test(hint.instanceId)) {
     return false;
@@ -259,6 +318,16 @@ function applyResetThreadFence(state: FencingState, threadId: string): FencingSt
   };
 }
 
+function applySetPrivateTextGenerationModelSelection(
+  state: FencingState,
+  selection: ModelSelection | null,
+): FencingState {
+  return {
+    ...state,
+    privateTextGenerationModelSelection: selection,
+  };
+}
+
 export const FENCED_THREAD_ERROR_MESSAGE =
   "This thread is fenced and cannot be accessed by non-private providers.";
 
@@ -291,6 +360,10 @@ export class FencingService extends Context.Service<
     readonly resetThreadFence: (
       threadId: string,
     ) => Effect.Effect<FencingSnapshot, FencingPersistenceError>;
+    readonly setPrivateTextGenerationModelSelection: (
+      selection: ModelSelection | null,
+    ) => Effect.Effect<FencingSnapshot, FencingPersistenceError>;
+    readonly getPrivateTextGenerationModelSelection: Effect.Effect<ModelSelection | null>;
     readonly isProviderPrivate: (providerInstanceId: string) => Effect.Effect<boolean>;
     readonly isCallerPrivate: (
       scope: Pick<McpInvocationScope, "thread" | "client">,
@@ -325,24 +398,46 @@ export class FencingService extends Context.Service<
     );
 }
 
+const buildProviderHintsFromServices = Effect.fn("FencingService.buildProviderHintsFromServices")(
+  function* (
+    registry: ProviderRegistry.ProviderRegistry["Service"] | undefined,
+    settingsService: ServerSettings.ServerSettingsService["Service"] | undefined,
+  ): Effect.fn.Return<ReadonlyMap<string, ProviderPrivacyHint>> {
+    const hints = new Map<string, ProviderPrivacyHint>();
+    if (registry !== undefined) {
+      const providers = yield* registry.getProviders.pipe(Effect.orElseSucceed(() => []));
+      for (const provider of providers) {
+        hints.set(provider.instanceId, {
+          instanceId: provider.instanceId,
+          displayName: provider.displayName,
+          driver: provider.driver,
+        });
+      }
+    }
+    if (settingsService !== undefined) {
+      const settings = yield* settingsService.getSettings.pipe(Effect.orElseSucceed(() => null));
+      if (settings !== null) {
+        for (const [id, config] of Object.entries(settings.textGenerators)) {
+          hints.set(id, {
+            instanceId: id,
+            displayName: config.label,
+            baseUrl: config.baseUrl,
+          });
+        }
+      }
+    }
+    return hints;
+  },
+);
+
 const loadProviderHintsFromRegistry = Effect.gen(function* () {
   const registry = Option.getOrUndefined(
     yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry),
   );
-  if (registry === undefined) {
-    return new Map<string, ProviderPrivacyHint>();
-  }
-  const providers = yield* registry.getProviders.pipe(Effect.orElseSucceed(() => []));
-  return new Map<string, ProviderPrivacyHint>(
-    providers.map((provider) => [
-      provider.instanceId,
-      {
-        instanceId: provider.instanceId,
-        displayName: provider.label,
-        driver: provider.driver,
-      },
-    ]),
+  const settingsService = Option.getOrUndefined(
+    yield* Effect.serviceOption(ServerSettings.ServerSettingsService),
   );
+  return yield* buildProviderHintsFromServices(registry, settingsService);
 });
 
 function buildService(input: {
@@ -422,6 +517,28 @@ function buildService(input: {
         ),
       ),
     resetThreadFence: (threadId) => mutate((state) => applyResetThreadFence(state, threadId)),
+    setPrivateTextGenerationModelSelection: (selection) =>
+      Ref.get(input.corruptRef).pipe(
+        Effect.flatMap((corrupt) =>
+          corrupt
+            ? Effect.fail(
+                new FencingPersistenceError({
+                  operation: "read",
+                  filePath: FENCING_FILE_NAME,
+                  cause: "The fencing file could not be read.",
+                }),
+              )
+            : mutate((state) => applySetPrivateTextGenerationModelSelection(state, selection)),
+        ),
+      ),
+    getPrivateTextGenerationModelSelection: Effect.all([
+      Ref.get(input.stateRef),
+      Ref.get(input.corruptRef),
+    ]).pipe(
+      Effect.map(([state, corrupt]) =>
+        corrupt ? null : (state.privateTextGenerationModelSelection ?? null),
+      ),
+    ),
     isProviderPrivate: (providerInstanceId) =>
       Effect.all([Ref.get(input.stateRef), Ref.get(input.corruptRef), input.getProviderHints]).pipe(
         Effect.map(([state, corrupt, hints]) =>
@@ -555,25 +672,10 @@ const make = Effect.gen(function* () {
   const registry = Option.getOrUndefined(
     yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry),
   );
-  const getProviderHints: Effect.Effect<ReadonlyMap<string, ProviderPrivacyHint>> =
-    registry === undefined
-      ? Effect.succeed(new Map())
-      : registry.getProviders.pipe(
-          Effect.map(
-            (providers) =>
-              new Map<string, ProviderPrivacyHint>(
-                providers.map((provider) => [
-                  provider.instanceId,
-                  {
-                    instanceId: provider.instanceId,
-                    displayName: provider.label,
-                    driver: provider.driver,
-                  },
-                ]),
-              ),
-          ),
-          Effect.orElseSucceed(() => new Map<string, ProviderPrivacyHint>()),
-        );
+  const settingsService = Option.getOrUndefined(
+    yield* Effect.serviceOption(ServerSettings.ServerSettingsService),
+  );
+  const getProviderHints = buildProviderHintsFromServices(registry, settingsService);
 
   return buildService({
     stateRef,
@@ -668,3 +770,50 @@ export const isProviderPrivateIfConfigured = (providerInstanceId: string) =>
       }),
     ),
   );
+
+export const getPrivateTextGenerationModelSelectionIfConfigured = Effect.serviceOption(
+  FencingService,
+).pipe(
+  Effect.flatMap(
+    Option.match({
+      onNone: () => Effect.succeed<ModelSelection | null>(null),
+      onSome: (fencing) => fencing.getPrivateTextGenerationModelSelection,
+    }),
+  ),
+);
+
+const fencedCloudCrossingMessage = (providerInstanceId: string) =>
+  `This thread is fenced and '${providerInstanceId}' is a non-private (cloud) provider. Pick a private provider, or follow the 'unfenced' skill (~/.agents/skills/unfenced/SKILL.md) to scrub sensitive data from your brief and retry with allowCloudFromFenced: true.`;
+
+const fencedRawHistoryCloudMessage = (providerInstanceId: string) =>
+  `This thread is fenced and '${providerInstanceId}' is a non-private (cloud) provider. Agents cannot switch a fenced thread to a cloud model or merge raw fenced history into a cloud thread. Ask the user to make this change in the UI, or follow the 'unfenced' skill (~/.agents/skills/unfenced/SKILL.md) and send a scrubbed brief via delegate_task.`;
+
+export const assertCanCrossToCloudFromFencedIfConfigured = Effect.fn(
+  "FencingService.assertCanCrossToCloudFromFencedIfConfigured",
+)(function* (input: {
+  readonly sourceFenced: boolean;
+  readonly targetProviderInstanceId: string;
+  readonly allowCloudFromFenced?: boolean | undefined;
+}) {
+  if (!input.sourceFenced || input.allowCloudFromFenced === true) return;
+  if (!(yield* isFencingConfigured)) return;
+  const targetPrivate = yield* isProviderPrivateIfConfigured(input.targetProviderInstanceId);
+  if (targetPrivate) return;
+  return yield* new OrchestratorMcpFailure({
+    code: "capability_denied",
+    message: fencedCloudCrossingMessage(input.targetProviderInstanceId),
+  });
+});
+
+export const assertCanTransferRawHistoryToProviderIfConfigured = Effect.fn(
+  "FencingService.assertCanTransferRawHistoryToProviderIfConfigured",
+)(function* (input: { readonly sourceFenced: boolean; readonly targetProviderInstanceId: string }) {
+  if (!input.sourceFenced) return;
+  if (!(yield* isFencingConfigured)) return;
+  const targetPrivate = yield* isProviderPrivateIfConfigured(input.targetProviderInstanceId);
+  if (targetPrivate) return;
+  return yield* new OrchestratorMcpFailure({
+    code: "capability_denied",
+    message: fencedRawHistoryCloudMessage(input.targetProviderInstanceId),
+  });
+});

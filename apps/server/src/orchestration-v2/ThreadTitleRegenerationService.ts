@@ -25,7 +25,6 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import {
   isFencingConfigured,
-  isProviderPrivateIfConfigured,
   RequirePrivateTextGeneration,
   resolveThreadFenceIfConfigured,
 } from "../fencing/FencingService.ts";
@@ -67,7 +66,11 @@ const isProjectionStoreThreadNotFoundError = Schema.is(ProjectionStoreThreadNotF
 const PROVIDER_REFUSAL = /\b(?:40[13]|forbidden|unauthori[sz]ed|quota|usage limit)\b/iu;
 
 const isRetryableFailure = (error: unknown) =>
-  !(isTextGenerationError(error) && PROVIDER_REFUSAL.test(error.detail));
+  !(
+    isTextGenerationError(error) &&
+    (PROVIDER_REFUSAL.test(error.detail) ||
+      error.detail === TextGeneration.FENCED_TEXT_GENERATION_UNAVAILABLE_DETAIL)
+  );
 
 function failureMessage(cause: Cause.Cause<unknown>): string {
   const error = Cause.squash(cause);
@@ -245,14 +248,6 @@ const make = Effect.gen(function* () {
           ? { fenced: true as const, reason: "corrupt" as const }
           : yield* resolveThreadFenceIfConfigured(threadShell ?? projection.thread);
       const requiresPrivateTitle = threadFence.fenced || inherited?.fenced === true;
-      if (requiresPrivateTitle) {
-        const titleModelIsPrivate = yield* isProviderPrivateIfConfigured(
-          settings.textGenerationModelSelection.instanceId,
-        );
-        if (!titleModelIsPrivate) {
-          return { status: "unchanged" as const };
-        }
-      }
       // Storage cleanup removes worktrees but keeps the path; CLIs cannot spawn in a missing cwd.
       const worktreePath = projection.thread.worktreePath;
       const worktreeExists =
@@ -271,9 +266,19 @@ const make = Effect.gen(function* () {
         modelSelection: settings.textGenerationModelSelection,
         projectId: projection.thread.projectId,
       });
-      const result = yield* requiresPrivateTitle
-        ? generateTitle.pipe(Effect.provideService(RequirePrivateTextGeneration, true))
-        : generateTitle;
+      const result = yield* (
+        requiresPrivateTitle
+          ? generateTitle.pipe(Effect.provideService(RequirePrivateTextGeneration, true))
+          : generateTitle
+      ).pipe(
+        Effect.catchIf(
+          (error) =>
+            input.kind.type === "initial" &&
+            isTextGenerationError(error) &&
+            error.detail === TextGeneration.FENCED_TEXT_GENERATION_UNAVAILABLE_DETAIL,
+          () => Effect.succeed({ title: "New thread" }),
+        ),
+      );
       const generatedTitle = result.title.trim();
       return generatedTitle === "New thread" ||
         (input.kind.type === "regenerate" && generatedTitle === projection.thread.title.trim())

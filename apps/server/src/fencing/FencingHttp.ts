@@ -1,4 +1,8 @@
-import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  ModelSelection,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -43,6 +47,10 @@ const FencingMutationSchema = Schema.Union([
   Schema.Struct({
     action: Schema.Literal("reset_thread_fence"),
     threadId: Schema.String,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("set_private_text_generation_model"),
+    modelSelection: Schema.NullOr(ModelSelection),
   }),
 ]);
 
@@ -115,6 +123,8 @@ const postFencingRoute = HttpRouter.add(
           return fencing.setProjectBot(mutation.projectId, mutation.bot);
         case "reset_thread_fence":
           return fencing.resetThreadFence(mutation.threadId);
+        case "set_private_text_generation_model":
+          return fencing.setPrivateTextGenerationModelSelection(mutation.modelSelection);
       }
     })();
     return HttpServerResponse.jsonUnsafe(snapshot, {

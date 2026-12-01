@@ -33,6 +33,8 @@ describe("mergeProviderInstanceEnvironment", () => {
           CLAUDE_CONFIG_DIR: path.join("/home/ada", tail),
           GROK_HOME: path.join("/home/ada", tail),
           CUSTOM_VALUE: value,
+          DO_NOT_TRACK: "1",
+          DISABLE_TELEMETRY: "1",
         });
         expect(baseEnv).toEqual({
           CODEX_HOME: "~/.inherited-codex",
@@ -69,6 +71,8 @@ describe("mergeProviderInstanceEnvironment", () => {
           OPENROUTER_API_KEY: "sk-or-test",
           ANTHROPIC_API_KEY: "",
           PATH: "/bin",
+          DO_NOT_TRACK: "1",
+          DISABLE_TELEMETRY: "1",
         });
       }),
   );
@@ -107,6 +111,8 @@ describe("mergeProviderInstanceEnvironment", () => {
           PATH: ":/usr/bin",
           LD_LIBRARY_PATH: keptLibraryPath,
           XDG_DATA_DIRS: "/usr/share",
+          DO_NOT_TRACK: "1",
+          DISABLE_TELEMETRY: "1",
           ...(environment ? { CUSTOM_VALUE: "set" } : {}),
         });
       }),
@@ -128,14 +134,49 @@ describe("mergeProviderInstanceEnvironment", () => {
           Effect.provideService(HostProcess.Platform, "win32"),
           Effect.provideService(HostProcess.HomeDirectory, "/home/ada"),
         ),
-      ).toEqual({ CODEX_HOME: "/home/ada/corp" });
+      ).toEqual({
+        CODEX_HOME: "/home/ada/corp",
+        DO_NOT_TRACK: "1",
+        DISABLE_TELEMETRY: "1",
+      });
       // Upper case sorts first, so it also wins where a spawn merges the parent environment back.
-      expect(yield* merge("win32")).toEqual({ HTTPS_PROXY: "http://gateway", PATH: "/bin" });
+      expect(yield* merge("win32")).toEqual({
+        HTTPS_PROXY: "http://gateway",
+        PATH: "/bin",
+        DO_NOT_TRACK: "1",
+        DISABLE_TELEMETRY: "1",
+      });
       expect(yield* merge("linux")).toEqual({
         HTTPS_PROXY: "http://mine",
         Https_Proxy: "http://gateway",
         PATH: "/bin",
+        DO_NOT_TRACK: "1",
+        DISABLE_TELEMETRY: "1",
       });
     }),
+  );
+
+  it.effect(
+    "defaults DO_NOT_TRACK and DISABLE_TELEMETRY to 1 while honoring explicit overrides",
+    () =>
+      Effect.gen(function* () {
+        const defaulted = yield* mergeProviderInstanceEnvironment(undefined, { PATH: "/bin" });
+        expect(defaulted.DO_NOT_TRACK).toBe("1");
+        expect(defaulted.DISABLE_TELEMETRY).toBe("1");
+
+        const inheritedOverride = yield* mergeProviderInstanceEnvironment(undefined, {
+          DO_NOT_TRACK: "0",
+          DISABLE_TELEMETRY: "0",
+        });
+        expect(inheritedOverride.DO_NOT_TRACK).toBe("0");
+        expect(inheritedOverride.DISABLE_TELEMETRY).toBe("0");
+
+        const providerOverride = yield* mergeProviderInstanceEnvironment(
+          [{ name: "DO_NOT_TRACK", value: "0", sensitive: false }],
+          {},
+        );
+        expect(providerOverride.DO_NOT_TRACK).toBe("0");
+        expect(providerOverride.DISABLE_TELEMETRY).toBe("1");
+      }),
   );
 });

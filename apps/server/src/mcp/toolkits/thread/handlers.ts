@@ -29,9 +29,12 @@ import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import {
   assertCanAccessProjectIfConfigured,
   assertCanAccessThreadIfConfigured,
+  assertCanTransferRawHistoryToProviderIfConfigured,
   canAccessThreadIfConfigured,
   FENCED_THREAD_ERROR_MESSAGE,
   isCallerPrivateIfConfigured,
+  isFencingConfigured,
+  resolveThreadFenceIfConfigured,
 } from "../../../fencing/FencingService.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
@@ -182,15 +185,23 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       const { matches } = yield* threadSearch
         .searchThreads(searchInput)
         .pipe(Effect.mapError(unavailable));
+      const fencingEnabled = yield* isFencingConfigured;
+      const shellsById =
+        matches.length > 0 && (!callerPrivate || fencingEnabled)
+          ? yield* threads
+              .getShellSnapshot({
+                location: "active",
+                threadIds: matches.map((match) => match.threadId),
+              })
+              .pipe(
+                Effect.map(
+                  (snapshot) => new Map(snapshot.threads.map((shell) => [shell.id, shell])),
+                ),
+                Effect.mapError(unavailable),
+              )
+          : new Map();
       let visibleMatches = matches;
       if (!callerPrivate && matches.length > 0) {
-        const snapshot = yield* threads
-          .getShellSnapshot({
-            location: "active",
-            threadIds: matches.map((match) => match.threadId),
-          })
-          .pipe(Effect.mapError(unavailable));
-        const shellsById = new Map(snapshot.threads.map((shell) => [shell.id, shell]));
         const allowed: Array<(typeof matches)[number]> = [];
         for (const match of matches) {
           const shell = shellsById.get(match.threadId);
@@ -203,12 +214,24 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         }
         visibleMatches = allowed;
       }
+      const annotatedMatches = yield* Effect.forEach(visibleMatches, (match) =>
+        Effect.gen(function* () {
+          const shell = shellsById.get(match.threadId);
+          const fenced = !fencingEnabled
+            ? false
+            : shell === undefined
+              ? true
+              : (yield* resolveThreadFenceIfConfigured(shell)).fenced;
+          return {
+            ...match,
+            link: McpInvocationContext.threadLinkFor(scope, match.threadId, match.title),
+            fenced,
+          };
+        }),
+      );
       return {
         currentThreadId: scope.thread?.threadId ?? null,
-        matches: visibleMatches.map((match) => ({
-          ...match,
-          link: McpInvocationContext.threadLinkFor(scope, match.threadId, match.title),
-        })),
+        matches: annotatedMatches,
       };
     }),
   ),
@@ -238,7 +261,20 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           const commandId = yield* newCommandId();
           if (input.action === "merge_back") {
             const targetThreadId = yield* required(input.targetThreadId, "targetThreadId");
-            yield* readThread(targetThreadId);
+            const target = yield* readThread(targetThreadId);
+            if (yield* isFencingConfigured) {
+              const sourceShell = yield* threads
+                .getThreadShell(projection.thread.id)
+                .pipe(Effect.orElseSucceed(() => null));
+              const sourceFenced =
+                sourceShell === null
+                  ? true
+                  : (yield* resolveThreadFenceIfConfigured(sourceShell)).fenced;
+              yield* assertCanTransferRawHistoryToProviderIfConfigured({
+                sourceFenced,
+                targetProviderInstanceId: target.projection.thread.modelSelection.instanceId,
+              });
+            }
             const result = yield* threads
               .dispatch({
                 type: "thread.merge_back",
@@ -292,6 +328,19 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           threads,
           projection: { thread },
         } = yield* readThread(input.threadId);
+        if (yield* isFencingConfigured) {
+          const threadShell = yield* threads
+            .getThreadShell(thread.id)
+            .pipe(Effect.orElseSucceed(() => null));
+          const sourceFenced =
+            threadShell === null
+              ? true
+              : (yield* resolveThreadFenceIfConfigured(threadShell)).fenced;
+          yield* assertCanTransferRawHistoryToProviderIfConfigured({
+            sourceFenced,
+            targetProviderInstanceId: modelSelection.instanceId,
+          });
+        }
         const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
         yield* refuseAgentModePick({
           callerRuntimeMode: (yield* readCaller()).limits.runtimeMode,

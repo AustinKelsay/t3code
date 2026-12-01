@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -6,8 +6,10 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { primaryEnvironmentIdAtom } from "./primaryEnvironment";
 import { environmentSession } from "./session";
 import {
+  isKnownCloudBaseUrl,
   isProviderPrivateInSnapshot,
   readBotProjectIdsByEnvironment,
+  setPrivateTextGenerationModelSelection,
   setProjectBot,
   setProjectFenced,
 } from "./fencing";
@@ -47,6 +49,29 @@ describe("web fencing state", () => {
     ).toBe(true);
     expect(isProviderPrivateInSnapshot(undefined, "applepi", "ApplePi", "pi")).toBe(true);
     expect(isProviderPrivateInSnapshot(undefined, "pi", "Pi", "pi")).toBe(true);
+
+    // Text generators default to cloud for known cloud hosts and private for local/custom URLs.
+    expect(isKnownCloudBaseUrl("https://api.openai.com/v1")).toBe(true);
+    expect(isKnownCloudBaseUrl("https://openrouter.ai/api/v1")).toBe(true);
+    expect(isKnownCloudBaseUrl("http://localhost:11434/v1")).toBe(false);
+    expect(
+      isProviderPrivateInSnapshot(
+        undefined,
+        "gen-cloud",
+        "OpenAI",
+        null,
+        "https://api.openai.com/v1",
+      ),
+    ).toBe(false);
+    expect(
+      isProviderPrivateInSnapshot(
+        undefined,
+        "gen-local",
+        "Ollama",
+        null,
+        "http://127.0.0.1:11434/v1",
+      ),
+    ).toBe(true);
   });
 
   it("uses the remote environment bearer and never sends the primary desktop bearer to a remote origin", async () => {
@@ -163,5 +188,53 @@ describe("web fencing state", () => {
     expect(result).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(getLocalToken).not.toHaveBeenCalled();
+  });
+
+  it("sends set_private_text_generation_model mutation to /api/fencing", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          state: {
+            privateProviderInstanceIds: [],
+            cloudProviderInstanceIds: [],
+            fencedProjectIds: [],
+            fencedThreadIds: [],
+            unfencedThreadIds: [],
+            privateTextGenerationModelSelection: {
+              instanceId: "local-ollama",
+              model: "qwen3-8b",
+            },
+          },
+          defaultPrivateProviderInstanceIds: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(appAtomRegistry, "get").mockImplementation((atom: unknown) =>
+      atom === environmentSession.preparedConnectionValueAtom(remoteEnv)
+        ? Option.some({
+            environmentId: remoteEnv,
+            httpBaseUrl: "https://remote.example.test",
+            httpAuthorization: { _tag: "Bearer", token: "remote-env-token" },
+          })
+        : Option.none(),
+    );
+
+    const snapshot = await setPrivateTextGenerationModelSelection(remoteEnv, {
+      instanceId: ProviderInstanceId.make("local-ollama"),
+      model: "qwen3-8b",
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(body).toEqual({
+      action: "set_private_text_generation_model",
+      modelSelection: { instanceId: "local-ollama", model: "qwen3-8b" },
+    });
+    expect(snapshot?.state.privateTextGenerationModelSelection).toEqual({
+      instanceId: "local-ollama",
+      model: "qwen3-8b",
+    });
   });
 });

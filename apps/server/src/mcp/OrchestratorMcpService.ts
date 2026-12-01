@@ -121,10 +121,14 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import {
   assertCanAccessProjectIfConfigured,
   assertCanAccessThreadIfConfigured,
+  assertCanCrossToCloudFromFencedIfConfigured,
   canAccessThreadIfConfigured,
   FENCED_THREAD_ERROR_MESSAGE,
   isCallerPrivateIfConfigured,
+  isFencingConfigured,
   isProjectFencedIfConfigured,
+  isProviderPrivateIfConfigured,
+  resolveThreadFenceIfConfigured,
 } from "../fencing/FencingService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
@@ -2600,6 +2604,7 @@ const make = Effect.gen(function* () {
     scheduleTask: Effect.fn("OrchestratorMcpService.scheduleTask")(function* (scope, input) {
       const { parent, limits } = yield* loadCaller(scope, ["runs"]);
       const projectId = yield* resolveProjectTarget(parent, input.projectId);
+      yield* assertCanAccessProjectIfConfigured(scope, projectId);
       yield* assertLiveCallerForOtherProject(scope, parent, projectId);
       const project = yield* requireProject(projectId);
       const bindToCurrentThread =
@@ -3036,6 +3041,12 @@ const make = Effect.gen(function* () {
       );
       const inherited = parent?.thread.modelSelection;
       const searchTerms = input.search?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+      const providerPrivacyEntries = yield* Effect.forEach(providers, (provider) =>
+        isProviderPrivateIfConfigured(provider.instanceId).pipe(
+          Effect.map((isPrivate) => [provider.instanceId, isPrivate] as const),
+        ),
+      );
+      const providerPrivacyById = new Map(providerPrivacyEntries);
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -3099,6 +3110,7 @@ const make = Effect.gen(function* () {
               : { runtimeModes: [...provider.supportedRuntimeModes] }),
             canRunChildTask: constraints.length === 0,
             canRunCrossProviderChildTask: constraints.length === 0,
+            private: providerPrivacyById.get(provider.instanceId) ?? true,
             constraints: [...constraints],
           };
         }),
@@ -3123,6 +3135,21 @@ const make = Effect.gen(function* () {
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
+        const remoteTargetProvider = input.target.providerInstanceId ?? input.target.driverKind;
+        if (remoteTargetProvider !== undefined && (yield* isFencingConfigured)) {
+          const callerShell = yield* threadManagement
+            .getThreadShell(scope.thread.threadId)
+            .pipe(Effect.orElseSucceed(() => null));
+          const sourceFenced =
+            callerShell === null
+              ? true
+              : (yield* resolveThreadFenceIfConfigured(callerShell)).fenced;
+          yield* assertCanCrossToCloudFromFencedIfConfigured({
+            sourceFenced,
+            targetProviderInstanceId: remoteTargetProvider,
+            allowCloudFromFenced: input.allowCloudFromFenced,
+          });
+        }
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
@@ -3172,6 +3199,18 @@ const make = Effect.gen(function* () {
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         skipAgentModeRefusal: isRetryOfAcceptedDelegation,
       });
+      if (!isRetryOfAcceptedDelegation && (yield* isFencingConfigured)) {
+        const parentShell = yield* threadManagement
+          .getThreadShell(parent.thread.id)
+          .pipe(Effect.orElseSucceed(() => null));
+        const sourceFenced =
+          parentShell === null ? true : (yield* resolveThreadFenceIfConfigured(parentShell)).fenced;
+        yield* assertCanCrossToCloudFromFencedIfConfigured({
+          sourceFenced,
+          targetProviderInstanceId: target.modelSelection.instanceId,
+          allowCloudFromFenced: input.allowCloudFromFenced,
+        });
+      }
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
         input.runtimeMode,
@@ -3610,6 +3649,20 @@ const make = Effect.gen(function* () {
                 request.interactionMode,
               );
               yield* assertTargetEnabledForProject(parent, commandId, target);
+              if (!isRetryOfAcceptedCreation && (yield* isFencingConfigured)) {
+                const parentShell = yield* threadManagement
+                  .getThreadShell(parent.thread.id)
+                  .pipe(Effect.orElseSucceed(() => null));
+                const sourceFenced =
+                  parentShell === null
+                    ? true
+                    : (yield* resolveThreadFenceIfConfigured(parentShell)).fenced;
+                yield* assertCanCrossToCloudFromFencedIfConfigured({
+                  sourceFenced,
+                  targetProviderInstanceId: target.modelSelection.instanceId,
+                  allowCloudFromFenced: request.allowCloudFromFenced ?? input.allowCloudFromFenced,
+                });
+              }
               const title = threadTitle({
                 parentTitle: parent.thread.title,
                 prompt: request.prompt,
@@ -3857,10 +3910,18 @@ const make = Effect.gen(function* () {
         page = filtered.slice(cursor, cursor + limit);
       }
       const nextCursor = cursor + limit < total ? cursor + limit : null;
+      const listItems = yield* Effect.forEach(page, (shell) =>
+        resolveThreadFenceIfConfigured(shell).pipe(
+          Effect.map((fence) => ({
+            ...listItemFromShell(scope, shell, nowMs),
+            fenced: fence.fenced,
+          })),
+        ),
+      );
       return {
         projectId,
         currentThreadId: parent?.thread.id ?? null,
-        threads: page.map((shell) => listItemFromShell(scope, shell, nowMs)),
+        threads: listItems,
         nextCursor,
         total,
       } satisfies OrchestratorMcpThreadListResult;
@@ -3904,17 +3965,21 @@ const make = Effect.gen(function* () {
         { concurrency: 1 },
       );
       const messagesByThreadId = new Map(sourceMessages);
-      const thread = threadDetail(
-        scope,
-        target,
-        runCount,
-        timeline.totalItems,
-        shell,
-        yield* Clock.currentTimeMillis,
-        input.afterPosition === undefined &&
-          input.itemId === undefined &&
-          (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems),
-      );
+      const threadFence = yield* resolveThreadFenceIfConfigured(shell);
+      const thread = {
+        ...threadDetail(
+          scope,
+          target,
+          runCount,
+          timeline.totalItems,
+          shell,
+          yield* Clock.currentTimeMillis,
+          input.afterPosition === undefined &&
+            input.itemId === undefined &&
+            (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems),
+        ),
+        fenced: threadFence.fenced,
+      };
       const recentRuns = target.runs
         .toSorted((left, right) => right.ordinal - left.ordinal)
         .slice(0, runLimit)
@@ -4001,6 +4066,22 @@ const make = Effect.gen(function* () {
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread);
+      if (
+        parent !== undefined &&
+        parent.thread.id !== target.thread.id &&
+        (yield* isFencingConfigured)
+      ) {
+        const parentShell = yield* threadManagement
+          .getThreadShell(parent.thread.id)
+          .pipe(Effect.orElseSucceed(() => null));
+        const sourceFenced =
+          parentShell === null ? true : (yield* resolveThreadFenceIfConfigured(parentShell)).fenced;
+        yield* assertCanCrossToCloudFromFencedIfConfigured({
+          sourceFenced,
+          targetProviderInstanceId: target.thread.modelSelection.instanceId,
+          allowCloudFromFenced: input.allowCloudFromFenced,
+        });
+      }
 
       const mode = input.mode ?? "auto";
       const key = yield* requestKey(input.clientRequestId);

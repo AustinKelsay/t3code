@@ -365,4 +365,123 @@ describe("FencingService", () => {
       assert.equal(yield* fencing.isProjectFenced("project-anything"), true);
     }).pipe(Effect.provide(FencingService.FencingService.layerTest({}, [], { corrupt: true }))),
   );
+
+  it.effect(
+    "defaults text generators to private for local/custom URLs and cloud for known cloud hosts",
+    () =>
+      Effect.gen(function* () {
+        const fencing = yield* FencingService.FencingService;
+        assert.equal(yield* fencing.isProviderPrivate("local-ollama"), true);
+        assert.equal(yield* fencing.isProviderPrivate("finite-lan"), true);
+        assert.equal(yield* fencing.isProviderPrivate("openai-gen"), false);
+        assert.equal(yield* fencing.isProviderPrivate("openrouter-gen"), false);
+        assert.equal(yield* fencing.isProviderPrivate("groq-gen"), false);
+        assert.equal(yield* fencing.isProviderPrivate("anthropic-gen"), false);
+
+        // Manual toggle overrides URL defaults in either direction.
+        yield* fencing.setProviderPrivate("openai-gen", true);
+        yield* fencing.setProviderPrivate("local-ollama", false);
+        assert.equal(yield* fencing.isProviderPrivate("openai-gen"), true);
+        assert.equal(yield* fencing.isProviderPrivate("local-ollama"), false);
+      }).pipe(
+        Effect.provide(
+          FencingService.FencingService.layerTest({}, [
+            { instanceId: "local-ollama", baseUrl: "http://localhost:11434/v1" },
+            { instanceId: "finite-lan", baseUrl: "https://finite.internal:8080/v1" },
+            { instanceId: "openai-gen", baseUrl: "https://api.openai.com/v1" },
+            { instanceId: "openrouter-gen", baseUrl: "https://openrouter.ai/api/v1" },
+            { instanceId: "groq-gen", baseUrl: "https://api.groq.com/openai/v1" },
+            { instanceId: "anthropic-gen", baseUrl: "https://api.anthropic.com" },
+          ]),
+        ),
+      ),
+  );
+
+  it.effect("persists privateTextGenerationModelSelection and refuses writes while corrupt", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const tempBase = yield* fs.makeTempDirectoryScoped({ prefix: "t3-fencing-textgen-" });
+        const fencingLayer = FencingService.layer.pipe(
+          Layer.provide(ServerConfig.ServerConfig.layerTest(tempBase, tempBase)),
+          Layer.provide(NodeServices.layer),
+        );
+        const selection = {
+          instanceId: ProviderInstanceId.make("local-ollama"),
+          model: "qwen3-8b",
+        };
+        yield* Effect.gen(function* () {
+          const fencing = yield* FencingService.FencingService;
+          yield* fencing.setPrivateTextGenerationModelSelection(selection);
+        }).pipe(Effect.provide(fencingLayer));
+
+        const reloaded = yield* Effect.gen(function* () {
+          const fencing = yield* FencingService.FencingService;
+          return yield* fencing.getPrivateTextGenerationModelSelection;
+        }).pipe(Effect.provide(fencingLayer));
+        assert.deepEqual(reloaded, selection);
+
+        const corruptResult = yield* Effect.exit(
+          Effect.gen(function* () {
+            const fencing = yield* FencingService.FencingService;
+            return yield* fencing.setPrivateTextGenerationModelSelection(selection);
+          }).pipe(
+            Effect.provide(FencingService.FencingService.layerTest({}, [], { corrupt: true })),
+          ),
+        );
+        assert.equal(corruptResult._tag, "Failure");
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "guards fenced->cloud crossings with allowCloudFromFenced and hard-blocks raw history transfers",
+    () =>
+      Effect.gen(function* () {
+        const blocked = yield* Effect.exit(
+          FencingService.assertCanCrossToCloudFromFencedIfConfigured({
+            sourceFenced: true,
+            targetProviderInstanceId: "claudeAgent",
+          }),
+        );
+        assert.equal(blocked._tag, "Failure");
+        if (blocked._tag === "Failure") {
+          assert.include(String(blocked.cause), "unfenced/SKILL.md");
+          assert.include(String(blocked.cause), "allowCloudFromFenced: true");
+        }
+
+        // Explicit opt-in succeeds after scrubbing.
+        yield* FencingService.assertCanCrossToCloudFromFencedIfConfigured({
+          sourceFenced: true,
+          targetProviderInstanceId: "claudeAgent",
+          allowCloudFromFenced: true,
+        });
+
+        // Private target needs no opt-in.
+        yield* FencingService.assertCanCrossToCloudFromFencedIfConfigured({
+          sourceFenced: true,
+          targetProviderInstanceId: "maple_work",
+        });
+
+        // Raw history transfer from fenced to cloud is always hard-blocked for agents.
+        const rawBlocked = yield* Effect.exit(
+          FencingService.assertCanTransferRawHistoryToProviderIfConfigured({
+            sourceFenced: true,
+            targetProviderInstanceId: "codex",
+          }),
+        );
+        assert.equal(rawBlocked._tag, "Failure");
+        if (rawBlocked._tag === "Failure") {
+          assert.include(String(rawBlocked.cause), "unfenced/SKILL.md");
+        }
+      }).pipe(
+        Effect.provide(
+          FencingService.FencingService.layerTest({}, [
+            { instanceId: "claudeAgent", driver: "claudeAgent" },
+            { instanceId: "codex", driver: "codex" },
+            { instanceId: "maple_work", driver: "acpRegistry" },
+          ]),
+        ),
+      ),
+  );
 });

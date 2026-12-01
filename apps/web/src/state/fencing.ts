@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, ModelSelection } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { useEffect } from "react";
@@ -19,6 +19,8 @@ export interface FencingState {
   readonly unfencedThreadIds: ReadonlyArray<string>;
   /** Absent from servers that predate the Bots tab. */
   readonly botProjectIds?: ReadonlyArray<string>;
+  /** Dedicated private text generation model override for fenced threads/projects. */
+  readonly privateTextGenerationModelSelection?: ModelSelection | null;
 }
 
 export interface FencingSnapshot {
@@ -64,17 +66,67 @@ const KNOWN_CLOUD_DRIVERS: ReadonlySet<string> = new Set([
 const KNOWN_CLOUD_INSTANCE_PATTERN =
   /^(?:codex|claudeagent|antigravity|opencode|grok|cursor)(?:$|[_\-.:])/i;
 
+const KNOWN_CLOUD_TEXT_GENERATOR_HOST_SUFFIXES: ReadonlyArray<string> = [
+  "openai.com",
+  "anthropic.com",
+  "openrouter.ai",
+  "groq.com",
+  "googleapis.com",
+  "x.ai",
+  "mistral.ai",
+  "together.xyz",
+  "fireworks.ai",
+  "deepseek.com",
+  "perplexity.ai",
+  "cohere.com",
+  "cohere.ai",
+  "cerebras.ai",
+  "sambanova.ai",
+  "moonshot.cn",
+  "moonshot.ai",
+  "minimax.chat",
+  "minimaxi.com",
+  "z.ai",
+  "bigmodel.cn",
+  "aliyuncs.com",
+  "openai.azure.com",
+  "inference.ai.azure.com",
+  "models.github.ai",
+  "githubcopilot.com",
+  "amazonaws.com",
+  "baseten.co",
+  "replicate.com",
+  "novita.ai",
+  "hyperbolic.xyz",
+  "deepinfra.com",
+  "siliconflow.cn",
+  "chutes.ai",
+];
+
+export function isKnownCloudBaseUrl(baseUrl: string): boolean {
+  try {
+    const hostname = new URL(baseUrl).hostname.toLowerCase();
+    return KNOWN_CLOUD_TEXT_GENERATOR_HOST_SUFFIXES.some(
+      (suffix) => hostname === suffix || hostname.endsWith(`.${suffix}`),
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function isProviderPrivateInSnapshot(
   snapshot: FencingSnapshot | undefined,
   providerInstanceId: string,
   _displayName?: string | null,
   driver?: string | null,
+  baseUrl?: string | null,
 ): boolean {
   const state = snapshot?.state;
   if (state?.privateProviderInstanceIds.includes(providerInstanceId)) return true;
   if (state?.cloudProviderInstanceIds.includes(providerInstanceId)) return false;
   if (snapshot?.defaultPrivateProviderInstanceIds.includes(providerInstanceId)) return true;
   if (driver && KNOWN_CLOUD_DRIVERS.has(driver)) return false;
+  if (baseUrl) return !isKnownCloudBaseUrl(baseUrl);
   if (KNOWN_CLOUD_INSTANCE_PATTERN.test(providerInstanceId)) return false;
   return true;
 }
@@ -356,7 +408,11 @@ type FencingMutation =
     }
   | { readonly action: "set_project_fenced"; readonly projectId: string; readonly fenced: boolean }
   | { readonly action: "set_project_bot"; readonly projectId: string; readonly bot: boolean }
-  | { readonly action: "set_thread_fenced"; readonly threadId: string; readonly fenced: boolean };
+  | { readonly action: "set_thread_fenced"; readonly threadId: string; readonly fenced: boolean }
+  | {
+      readonly action: "set_private_text_generation_model";
+      readonly modelSelection: ModelSelection | null;
+    };
 
 function mutateFencing(
   environmentId: EnvironmentId,
@@ -424,4 +480,14 @@ export async function setProjectBot(
     bot,
   });
   return snapshot !== null;
+}
+
+export function setPrivateTextGenerationModelSelection(
+  environmentId: EnvironmentId,
+  modelSelection: ModelSelection | null,
+) {
+  return mutateFencing(environmentId, {
+    action: "set_private_text_generation_model",
+    modelSelection,
+  });
 }
