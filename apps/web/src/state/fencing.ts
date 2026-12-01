@@ -392,6 +392,30 @@ export function useFencingSnapshot(environmentId: EnvironmentId | null): Fencing
   return snapshot ?? EMPTY_FENCING_SNAPSHOT;
 }
 
+export function useFencingSnapshots(
+  environmentIds: ReadonlyArray<EnvironmentId>,
+): Readonly<Record<string, FencingSnapshot>> {
+  const snapshotsByEnv = useFencingStore((state) => state.snapshotsByEnv);
+  const loadedEnvs = useFencingStore((state) => state.loadedEnvs);
+  const key = environmentIds.join("\0");
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads sidecar /api/fencing snapshots for every connected environment in scope
+  useEffect(() => {
+    if (!key) return;
+    for (const id of key.split("\0") as Array<EnvironmentId>) {
+      if (loadedEnvs[id] !== true) {
+        void refreshFencingSnapshot(id);
+      }
+    }
+  }, [key, loadedEnvs]);
+
+  const result: Record<string, FencingSnapshot> = {};
+  for (const id of environmentIds) {
+    result[id] = snapshotsByEnv[id] ?? EMPTY_FENCING_SNAPSHOT;
+  }
+  return result;
+}
+
 export function readBotProjectIdsByEnvironment(): BotProjectIdsByEnv {
   return useFencingStore.getState().botProjectIdsByEnv;
 }

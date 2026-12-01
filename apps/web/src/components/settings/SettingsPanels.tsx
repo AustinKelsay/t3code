@@ -13,6 +13,7 @@ import {
   type DesktopUpdateChannel,
   IDLE_COMPACTION_MODES,
   type IdleCompactionMode,
+  type ModelSelection,
   globalIdleCompaction,
   ProviderDriverKind,
   type ProviderInstanceId,
@@ -99,7 +100,7 @@ import {
 import {
   isProviderPrivateInSnapshot,
   setPrivateTextGenerationModelSelection,
-  useFencingSnapshot,
+  useFencingSnapshots,
 } from "../../state/fencing";
 import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
 import { Button } from "../ui/button";
@@ -1937,10 +1938,29 @@ export function ThreadsSettingsPanel() {
     (target) => target.serverConfig?.environment.capabilities.threadAutoSettlementScope === true,
   );
 
-  const fencingSnapshot = useFencingSnapshot(environmentId ?? null);
-  const privateTextGenSelection = fencingSnapshot.state.privateTextGenerationModelSelection ?? null;
+  const targetEnvironmentIds = connectedEnvironments.map((env) => env.environmentId);
+  const fencingSnapshotsByEnv = useFencingSnapshots(targetEnvironmentIds);
+  const primaryTargetEnvId = environmentId ?? targetEnvironmentIds[0] ?? null;
+  const fencingSnapshot = primaryTargetEnvId
+    ? fencingSnapshotsByEnv[primaryTargetEnvId]
+    : undefined;
+  const privateTextGenSelections = targetEnvironmentIds.map(
+    (id) => fencingSnapshotsByEnv[id]?.state.privateTextGenerationModelSelection ?? null,
+  );
+  const mixedPrivateTextGenModel =
+    privateTextGenSelections.length > 1 &&
+    privateTextGenSelections.some((sel) => !Equal.equals(sel, privateTextGenSelections[0]));
+  const privateTextGenSelection = mixedPrivateTextGenModel
+    ? null
+    : (privateTextGenSelections[0] ?? null);
+  const hasAnyPrivateTextGenOverride = privateTextGenSelections.some((sel) => sel !== null);
+  const updatePrivateTextGenSelection = (next: ModelSelection | null) => {
+    void Promise.all(
+      targetEnvironmentIds.map((id) => setPrivateTextGenerationModelSelection(id, next)),
+    );
+  };
   const textGenerationTargets = useTextGenerationTargets({
-    environmentId,
+    environmentId: primaryTargetEnvId,
     settings,
     providers: serverProviders.filter((provider) => provider.supportsTextGeneration !== false),
     projectId: target?.projectId ?? null,
@@ -2328,50 +2348,52 @@ export function ThreadsSettingsPanel() {
             )
           }
         />
-        {environmentId ? (
-          <SettingsRow
-            title={gt("Private text generation model")}
-            description={gt(
-              "Used for titles, branch names, commits, PRs, and voice cleanup on fenced threads and projects. Automatic picks an enabled private text generator or private provider.",
-            )}
-            resetAction={
-              privateTextGenSelection !== null ? (
-                <SettingResetButton
-                  ariaLabel={gt("Reset private text generation model to automatic")}
-                  onClick={() => void setPrivateTextGenerationModelSelection(environmentId, null)}
-                />
-              ) : null
-            }
-            control={
-              !hasPrivateTextGenerationProvider ? (
-                <span className="text-sm text-muted-foreground">
-                  <T>No private text generation providers available.</T>
-                </span>
-              ) : (
-                <div className="flex flex-wrap items-center justify-end gap-1.5">
-                  <ProviderModelPicker
-                    environmentId={environmentId}
-                    activeInstanceId={privateTextGenInstanceId}
-                    model={privateTextGenModel}
-                    lockedProvider={null}
-                    instanceEntries={privateTextGenerationModelInstanceEntries}
-                    modelOptionsByInstance={privateTextGenerationModelOptionsByInstance}
-                    triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                    {...(privateTextGenSelection === null
+        <SettingsRow
+          serverScoped
+          {...setting("private-text-generation-model")}
+          description={gt(
+            "Used for titles, branch names, commits, PRs, and voice cleanup on fenced threads and projects. Automatic picks an enabled private text generator or private provider.",
+          )}
+          resetAction={
+            hasServerTargets && hasAnyPrivateTextGenOverride ? (
+              <SettingResetButton
+                ariaLabel={gt("Reset private text generation model to automatic")}
+                onClick={() => updatePrivateTextGenSelection(null)}
+              />
+            ) : null
+          }
+          control={
+            !hasServerTargets ? (
+              <span className="text-sm text-muted-foreground">
+                <T>Connect an environment to choose its private text generation model.</T>
+              </span>
+            ) : !hasPrivateTextGenerationProvider ? (
+              <span className="text-sm text-muted-foreground">
+                <T>No private text generation providers available.</T>
+              </span>
+            ) : (
+              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                <ProviderModelPicker
+                  environmentId={primaryTargetEnvId}
+                  activeInstanceId={privateTextGenInstanceId}
+                  model={privateTextGenModel}
+                  lockedProvider={null}
+                  instanceEntries={privateTextGenerationModelInstanceEntries}
+                  modelOptionsByInstance={privateTextGenerationModelOptionsByInstance}
+                  triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                  {...(mixedPrivateTextGenModel
+                    ? { triggerLabel: gt("Mixed") }
+                    : privateTextGenSelection === null
                       ? { triggerLabel: gt("Automatic (private)") }
                       : {})}
-                    onInstanceModelChange={(instanceId, model) => {
-                      void setPrivateTextGenerationModelSelection(
-                        environmentId,
-                        createModelSelection(instanceId, model),
-                      );
-                    }}
-                  />
-                </div>
-              )
-            }
-          />
-        ) : null}
+                  onInstanceModelChange={(instanceId, model) => {
+                    updatePrivateTextGenSelection(createModelSelection(instanceId, model));
+                  }}
+                />
+              </div>
+            )
+          }
+        />
         <AdvancedSettings
           targetIds={[setting("thread-title-instructions").id, setting("response-streaming").id]}
         >
