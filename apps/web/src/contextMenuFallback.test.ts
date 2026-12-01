@@ -157,6 +157,10 @@ class FakeDocument {
     return new FakeElement(tagName);
   }
 
+  createElementNS(_namespace: string, tagName: string) {
+    return new FakeElement(tagName);
+  }
+
   addEventListener(type: string, listener: FakeListener) {
     const existing = this.listeners.get(type) ?? [];
     existing.push(listener);
@@ -236,5 +240,22 @@ describe("showContextMenuFallback", () => {
     renameButton?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 
     await expect(selectionPromise).resolves.toBe("rename");
+  });
+  it("renders SVG icons for lock and lock-open fence menu items", () => {
+    void showContextMenuFallback([
+      { id: "fence", label: "Fence thread", icon: "lock" },
+      { id: "unfence", label: "Unfence thread", icon: "lock-open" },
+    ]);
+
+    const fenceSvg = findButton("Fence thread")?.querySelectorAll("svg")[0];
+    const unfenceSvg = findButton("Unfence thread")?.querySelectorAll("svg")[0];
+
+    expect(fenceSvg?.attributes.get("viewBox")).toBe("0 0 24 24");
+    expect(fenceSvg?.children.map((child) => child.tagName)).toEqual(["rect", "path"]);
+    expect(fenceSvg?.children[1]?.attributes.get("d")).toBe("M7 11V7a5 5 0 0 1 10 0v4");
+
+    expect(unfenceSvg?.attributes.get("viewBox")).toBe("0 0 24 24");
+    expect(unfenceSvg?.children.map((child) => child.tagName)).toEqual(["rect", "path"]);
+    expect(unfenceSvg?.children[1]?.attributes.get("d")).toBe("M7 11V7a5 5 0 0 1 9.9-1");
   });
 });
