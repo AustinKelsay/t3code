@@ -32,10 +32,22 @@ export function loadRepoEnv({
   const localEnv = readEnvFile(NodePath.join(repoRoot, ".env.local"));
   const config = resolvePublicConfig(baseEnv, localEnv, rootEnv);
 
+  const enableT3Connect = firstNonEmpty(
+    [baseEnv, localEnv, rootEnv],
+    "P3CODE_ENABLE_T3_CONNECT",
+    "VITE_P3CODE_ENABLE_T3_CONNECT",
+  );
+
   return {
     ...rootEnv,
     ...localEnv,
     ...baseEnv,
+    ...(enableT3Connect
+      ? {
+          P3CODE_ENABLE_T3_CONNECT: enableT3Connect,
+          VITE_P3CODE_ENABLE_T3_CONNECT: enableT3Connect,
+        }
+      : {}),
     ...(config.clerkPublishableKey
       ? {
           T3CODE_CLERK_PUBLISHABLE_KEY: config.clerkPublishableKey,

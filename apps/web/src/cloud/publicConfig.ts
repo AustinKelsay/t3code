@@ -94,7 +94,19 @@ export function resolveRelayTracingConfig() {
     : null;
 }
 
+const T3_CONNECT_TRUTHY = new Set(["1", "true", "yes", "on", "y"]);
+
+export function isT3ConnectOptInEnabled(): boolean {
+  const raw = (import.meta.env.VITE_P3CODE_ENABLE_T3_CONNECT as string | undefined)
+    ?.trim()
+    .toLowerCase();
+  return raw !== undefined && T3_CONNECT_TRUTHY.has(raw);
+}
+
 export function hasCloudPublicConfig(): boolean {
+  if (!isT3ConnectOptInEnabled()) {
+    return false;
+  }
   const config = resolveCloudPublicConfig();
   if (!config.clerkPublishableKey || !config.clerkJwtTemplate || !config.relayUrl) {
     return false;

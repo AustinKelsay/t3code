@@ -13,7 +13,7 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BootService from "../cloud/bootService.ts";
 import * as CliState from "../cloud/CliState.ts";
 import { CLOUD_ENDPOINT_RUNTIME_CONFIG, CLOUD_LINK_REVOKED } from "../cloud/config.ts";
-import { hasCloudPublicConfig } from "../cloud/publicConfig.ts";
+import { hasCloudPublicConfig, T3_CONNECT_DISABLED_MESSAGE } from "../cloud/publicConfig.ts";
 import { compareExactServiceVersions } from "../cloud/serviceProtocol.ts";
 import * as ServerConfig from "../config.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
@@ -93,8 +93,9 @@ const readSetup = Effect.fn("cli.up.read_setup")(function* () {
 
 /**
  * The routes `t3 up` starts from. With no route flag it asks about every
- * route, starting a machine with no service from T3 Connect. Any route flag
- * means it asks nothing and keeps the routes not named as they are.
+ * available route, defaulting a new machine to Local network & Tailnet rather
+ * than third-party T3 Connect. Any route flag means it asks nothing and keeps
+ * the routes not named as they are.
  */
 export const planRoutes = (
   setup: { readonly installed: boolean; readonly connect: boolean | null; readonly lan: boolean },
@@ -102,8 +103,8 @@ export const planRoutes = (
 ) => {
   const ask = Option.isNone(flags.connect) && Option.isNone(flags.lan);
   const start = {
-    connect: setup.connect === true || (ask && !setup.installed && setup.connect !== null),
-    lan: setup.lan,
+    connect: setup.connect === true,
+    lan: setup.lan || (ask && !setup.installed),
   };
   return {
     routes: {
@@ -111,7 +112,7 @@ export const planRoutes = (
       lan: Option.getOrElse(flags.lan, () => start.lan),
     } satisfies Routes,
     ask: ask
-      ? (["connect", "lan"] as const).filter((r) => r !== "connect" || setup.connect !== null)
+      ? (["lan", "connect"] as const).filter((r) => r !== "connect" || setup.connect !== null)
       : [],
   };
 };
@@ -121,8 +122,11 @@ const needsRestart = (before: Routes, after: Routes) =>
   after.lan !== before.lan || (after.connect && !before.connect);
 
 const CHOICES = {
-  connect: { title: "T3 Connect", description: "Creates a tunnel to control your PC." },
-  lan: { title: "Local network", description: "LAN and tailnet. Pairing code required." },
+  lan: { title: "Local network & Tailnet", description: "LAN and tailnet. Pairing code required." },
+  connect: {
+    title: "T3 Connect (third-party cloud relay)",
+    description: "Routes traffic through T3 Tools' cloud relay (*.t3.codes). Off by default.",
+  },
 } satisfies Record<Route, { readonly title: string; readonly description: string }>;
 
 /** The commands hints name, run with the caller's --base-dir and launcher. */
@@ -241,7 +245,7 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
   if (before.connect === null && Option.getOrElse(flags.connect, () => false)) {
     return yield* new CliError.UserError({
       cause: "connect",
-      userMessage: "T3 Connect is unavailable in this build.",
+      userMessage: T3_CONNECT_DISABLED_MESSAGE,
     });
   }
 

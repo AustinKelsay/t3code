@@ -38,9 +38,11 @@ import * as CliTokenManager from "./CliTokenManager.ts";
 import * as CloudLink from "./CloudLink.ts";
 import * as ConnectHttp from "./http.ts";
 import * as ConnectReachability from "./ConnectReachability.ts";
+import { T3_CONNECT_DISABLED_MESSAGE } from "./publicConfig.ts";
 import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { afterEach, beforeEach } from "vite-plus/test";
 
 const DESKTOP_BOOTSTRAP_TOKEN = "test-desktop-bootstrap-token";
 const NON_LOOPBACK_ORIGIN = "http://172.24.162.233:3773";
@@ -175,7 +177,49 @@ const linkProofClient = Effect.gen(function* () {
   return { post, exchange, linkableHere };
 });
 
+describe("T3 Connect kill-switch by default", () => {
+  const prev = process.env.P3CODE_ENABLE_T3_CONNECT;
+  beforeEach(() => {
+    delete process.env.P3CODE_ENABLE_T3_CONNECT;
+  });
+  afterEach(() => {
+    if (prev === undefined) delete process.env.P3CODE_ENABLE_T3_CONNECT;
+    else process.env.P3CODE_ENABLE_T3_CONNECT = prev;
+  });
+
+  it.effect("forbids linkProof and relay preferences and marks linkableHere false by default", () =>
+    Effect.gen(function* () {
+      const { post, exchange, linkableHere } = yield* linkProofClient;
+      const admin = yield* exchange(DESKTOP_BOOTSTRAP_TOKEN);
+      expect(yield* linkableHere(admin)).toBe(false);
+
+      const proofRes = yield* post("/api/connect/link-proof", proofRequest, {
+        authorization: `Bearer ${admin}`,
+      });
+      expect(proofRes.status).toBe(403);
+      expect(yield* responseJson(proofRes)).toMatchObject({
+        message: T3_CONNECT_DISABLED_MESSAGE,
+      });
+
+      const prefRes = yield* post(
+        "/api/connect/preferences",
+        { publishAgentActivity: true },
+        { authorization: `Bearer ${admin}` },
+      );
+      expect(prefRes.status).toBe(403);
+    }),
+  );
+});
+
 describe("link proof over a non-loopback transport", () => {
+  const prev = process.env.P3CODE_ENABLE_T3_CONNECT;
+  beforeEach(() => {
+    process.env.P3CODE_ENABLE_T3_CONNECT = "1";
+  });
+  afterEach(() => {
+    if (prev === undefined) delete process.env.P3CODE_ENABLE_T3_CONNECT;
+    else process.env.P3CODE_ENABLE_T3_CONNECT = prev;
+  });
   it.effect(
     "signs this server's loopback origin for a remote client allowed to configure the relay",
     () =>

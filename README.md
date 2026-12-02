@@ -80,7 +80,22 @@
 
 ---
 
-### 5. Optional Bots Sidebar Tab
+### 5. Private-First Remote Access (T3 Connect Off by Default)
+
+Upstream nudges users into **T3 Connect**, routing traffic and pairing through third-party cloud relays (`*.t3.codes`) and Clerk OAuth. P3 Code closes that hole by default:
+
+- **Hard kill-switch:** T3 Connect is disabled across server, CLI, desktop, and web — including refusing relay link APIs (`403`) and blocking leftover saved tunnels in `~/.t3/userdata/secrets` from auto-reconnecting on startup.
+- **Your own tunnel first:** `t3 up` defaults to **Local network & Tailnet** (`--lan`), and onboarding points to **Tailscale HTTPS** (`t3 pair --tailscale`), **LAN QR pairing**, or **SSH**.
+- **Explicit opt-in:** Set `P3CODE_ENABLE_T3_CONNECT=1` (plus `VITE_P3CODE_ENABLE_T3_CONNECT=1` when building web) if you intentionally want T3 Connect.
+
+<p align="center">
+  <img src="./docs/p3code/settings-private-remote-access.png" width="100%" alt="Settings Sharing and access showing T3 Connect third-party cloud relay disabled by default in P3 Code" />
+  <sub><em><strong>Settings → Sharing &amp; access</strong> keeps remote access on Tailscale HTTPS, LAN, or SSH and clearly marks T3 Connect <strong>Disabled in P3 Code</strong>.</em></sub>
+</p>
+
+---
+
+### 6. Optional Bots Sidebar Tab
 
 - **Turn it on:** **Settings → General → Sidebar → Bots tab** (off by default, per device).
 - **Move projects:** Right-click any thread or project folder → **Move project to Bots** / **Move project to Threads**.
@@ -98,7 +113,7 @@
 
 ---
 
-### 6. Privacy-First Defaults & Fork-Safe Updates
+### 7. Privacy-First Defaults & Fork-Safe Updates
 
 - **Telemetry off by default:** Product analytics and cloud relay OpenTelemetry tracing default to **off**.
 - **No upstream feedback from fenced threads:** Feedback submission is blocked on fenced threads.

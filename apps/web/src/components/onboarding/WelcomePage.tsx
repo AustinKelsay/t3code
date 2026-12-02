@@ -326,7 +326,11 @@ export function WelcomePage({
                   />
                 )}
               </div>
-              {showPhone ? <PhoneSection environmentId={environmentId} /> : null}
+              {showPhone ? (
+                <PhoneSection environmentId={environmentId} />
+              ) : isPrimary && !hasCloudPublicConfig() ? (
+                <PrivateRemoteAccessSection />
+              ) : null}
             </div>
             <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
               {agentReady ? (
@@ -1091,6 +1095,43 @@ function ProjectsSection({
       {visibleImportError ? (
         <p className="pt-1 pl-8 text-sm text-destructive">{m(visibleImportError)}</p>
       ) : null}
+    </WelcomeSection>
+  );
+}
+
+function PrivateRemoteAccessSection() {
+  const gt = useGT();
+  const [open, setOpen] = useState(false);
+  return (
+    <WelcomeSection title={gt("Remote access")}>
+      <Collapsible open={open} onOpenChange={setOpen}>
+        <div className="flex min-h-10 items-center gap-3 py-1">
+          <RowIcon>
+            <SmartphoneIcon className="size-4" />
+          </RowIcon>
+          <span className="min-w-0 flex-1 text-sm font-medium text-foreground">
+            <T>Pair your phone or other devices privately</T>
+          </span>
+          <CollapsibleTrigger render={<Button variant="ghost-muted" size="xs" />}>
+            {open ? gt("Hide") : gt("Set up")}
+            <ChevronDownIcon className={cn("size-3.5", open && "rotate-180")} />
+          </CollapsibleTrigger>
+        </div>
+        <CollapsiblePanel>
+          <div className="space-y-3 pt-2 pb-3 pl-8">
+            <p className="text-sm text-muted-foreground">
+              <T>
+                P3 Code disables the third-party T3 Connect cloud relay by default. Turn on
+                Tailscale HTTPS or create a one-time LAN/Tailnet pairing QR code in Sharing &amp;
+                access.
+              </T>
+            </p>
+            <Button size="sm" variant="outline" render={<Link to="/settings/access" />}>
+              <T>Open Sharing &amp; access</T>
+            </Button>
+          </div>
+        </CollapsiblePanel>
+      </Collapsible>
     </WelcomeSection>
   );
 }

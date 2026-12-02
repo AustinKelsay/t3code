@@ -918,7 +918,21 @@ export function CloudLinkRow({
   readonly connectDeviceApproval: ConnectDeviceApprovalControl | null;
 }) {
   const gt = useGT();
-  if (!hasCloudPublicConfig()) return null;
+  if (!hasCloudPublicConfig()) {
+    return (
+      <SettingsRow
+        title={gt("T3 Connect (third-party cloud relay)")}
+        description={gt(
+          "Disabled by default in P3 Code so remote access stays on your own Tailscale HTTPS, LAN, or SSH tunnel. Set P3CODE_ENABLE_T3_CONNECT=1 to opt in.",
+        )}
+        control={
+          <span className="inline-flex shrink-0 items-center rounded-full border border-border bg-secondary/60 px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
+            <T>Disabled in P3 Code</T>
+          </span>
+        }
+      />
+    );
+  }
   if (!canReadRelay) {
     return (
       <SettingsRow

@@ -165,6 +165,11 @@ if [[ "$SKIP_BUILD" -eq 0 ]]; then
     apps/server/src/telemetry/AnalyticsService.test.ts \
     packages/shared/src/otelEnvironment.test.ts \
     apps/server/src/cloud/relayTracing.test.ts \
+    apps/server/src/cloud/publicConfig.test.ts \
+    apps/server/src/cloud/http.test.ts \
+    apps/server/src/cli/up.test.ts \
+    apps/web/src/cloud/publicConfig.test.ts \
+    apps/web/src/components/settings/SavedEnvironmentRows.browser.test.tsx \
     apps/desktop/src/ipc/methods/window.test.ts \
     apps/server/src/feedback/FeedbackService.test.ts \
     apps/web/src/components/sidebar/sidebarTabs.logic.test.ts \

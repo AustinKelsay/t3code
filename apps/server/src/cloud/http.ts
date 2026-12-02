@@ -20,6 +20,7 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as CloudLink from "./CloudLink.ts";
 import * as ConnectReachability from "./ConnectReachability.ts";
+import { isT3ConnectEnabled, T3_CONNECT_DISABLED_MESSAGE } from "./publicConfig.ts";
 import type { RelayRequestError } from "./relayResponse.ts";
 import { traceRelayRequest } from "./traceRelayRequest.ts";
 
@@ -108,6 +109,11 @@ const toHttpErrorOrUnavailable = <A, R>(
     ),
   );
 
+const requireT3ConnectEnabled = () =>
+  isT3ConnectEnabled()
+    ? Effect.void
+    : Effect.fail(new EnvironmentHttpForbiddenError({ message: T3_CONNECT_DISABLED_MESSAGE }));
+
 export const layer = HttpApiBuilder.group(
   EnvironmentHttpApi,
   "connect",
@@ -117,6 +123,7 @@ export const layer = HttpApiBuilder.group(
     return handlers
       .handle("linkProof", ({ payload }) =>
         Effect.gen(function* () {
+          yield* requireT3ConnectEnabled();
           yield* requireEnvironmentScope(AuthRelayConfigureScope);
           const proof = yield* toHttpError(cloudLink.linkProof(payload));
           yield* appendCloudCredentialResponseHeaders;
@@ -125,6 +132,7 @@ export const layer = HttpApiBuilder.group(
       )
       .handle("relayConfig", ({ payload }) =>
         Effect.gen(function* () {
+          yield* requireT3ConnectEnabled();
           yield* requireEnvironmentScope(AuthRelayConfigureScope);
           return yield* toHttpErrorOrUnavailable(cloudLink.applyRelayConfig(payload));
         }),
@@ -135,6 +143,7 @@ export const layer = HttpApiBuilder.group(
           const state = yield* toHttpError(cloudLink.linkState());
           // Linking also writes relay preferences, so configure alone cannot finish it.
           const linkableHere =
+            isT3ConnectEnabled() &&
             principal.scopes.has(AuthRelayConfigureScope) &&
             principal.scopes.has(AuthRelayWriteScope);
           return { ...state, linkableHere };
@@ -149,26 +158,33 @@ export const layer = HttpApiBuilder.group(
         ),
       )
       .handle("preferences", ({ payload }) =>
-        requireEnvironmentScope(AuthRelayWriteScope).pipe(
+        requireT3ConnectEnabled().pipe(
+          Effect.andThen(requireEnvironmentScope(AuthRelayWriteScope)),
           Effect.andThen(toHttpError(cloudLink.updatePreferences(payload))),
         ),
       )
       .handle("liveActivityPreference", ({ payload }) =>
-        requireEnvironmentScope(AuthRelayWriteScope).pipe(
+        requireT3ConnectEnabled().pipe(
+          Effect.andThen(requireEnvironmentScope(AuthRelayWriteScope)),
           Effect.andThen(
             toHttpError(cloudLink.updateLiveActivityPreference(payload.liveActivitiesEnabled)),
           ),
         ),
       )
       .handle("health", ({ payload }) =>
-        toHttpError(cloudLink.answerHealthRequest(payload)).pipe(
+        requireT3ConnectEnabled().pipe(
+          Effect.andThen(toHttpError(cloudLink.answerHealthRequest(payload))),
           Effect.tap(() => appendCloudCredentialResponseHeaders),
         ),
       )
       .handle("t3MintCredential", ({ payload }) =>
-        traceRelayRequest(
-          toHttpError(cloudLink.mintCredential(payload)).pipe(
-            Effect.tap(() => appendCloudCredentialResponseHeaders),
+        requireT3ConnectEnabled().pipe(
+          Effect.andThen(
+            traceRelayRequest(
+              toHttpError(cloudLink.mintCredential(payload)).pipe(
+                Effect.tap(() => appendCloudCredentialResponseHeaders),
+              ),
+            ),
           ),
         ),
       );
