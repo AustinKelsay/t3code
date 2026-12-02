@@ -20,7 +20,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BRANCH="feat/fenced-threads"
 NODE_SEA_VERSION="26.13.1"
 NODE_SEA_DIR="$HOME/.cache/p3code-node/node-v${NODE_SEA_VERSION}-darwin-arm64"
-DEFAULT_HOSTS="mac-mini plebdev-ultra beelink tower"
+DEFAULT_HOSTS="mac-mini plebdev-ultra beelink tower frostr"
 
 DO_SYNC=1
 BUILD_DMG=0
@@ -441,11 +441,61 @@ echo "    $HOST_NAME verified: fencing_http=$CODE web_title=$TITLE"
 REMOTE
 }
 
+deploy_frostr() {
+  echo "==> Deploying to frostr (Ubuntu cloud server, frostrbot-t3.service)..."
+  ssh frostr "mkdir -p ~/.cache/p3code"
+  scp "$LINUX_BIN" "frostr:~/.cache/p3code/t3-linux-x64"
+  scp "$CLIENT_TAR" "frostr:~/.cache/p3code/client.tar.gz"
+  ssh frostr "cat > ~/.cache/p3code/deploy-frostr.sh && chmod 700 ~/.cache/p3code/deploy-frostr.sh" <<'REMOTE'
+#!/usr/bin/env bash
+set -euo pipefail
+DEST="/usr/local/lib/t3-code-frostrbot"
+CACHE="/home/plebdev/.cache/p3code"
+TMP_BIN="$DEST/t3.new.$$"
+TMP_CLIENT="$DEST/client.new.$$"
+
+cp "$CACHE/t3-linux-x64" "$TMP_BIN"
+chmod 755 "$TMP_BIN"
+chown root:root "$TMP_BIN"
+"$TMP_BIN" --version
+
+rm -rf "$TMP_CLIENT"
+mkdir -p "$TMP_CLIENT"
+tar -xzf "$CACHE/client.tar.gz" --strip-components=1 -C "$TMP_CLIENT"
+chown -R root:root "$TMP_CLIENT"
+
+systemctl stop frostrbot-t3.service || true
+
+mv "$TMP_BIN" "$DEST/t3"
+rm -rf "$DEST/client.old"
+[ -d "$DEST/client" ] && mv "$DEST/client" "$DEST/client.old"
+mv "$TMP_CLIENT" "$DEST/client"
+rm -rf "$DEST/client.old" "$DEST"/._*
+
+systemctl start frostrbot-t3.service
+
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  if [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 http://10.99.0.1:3210/api/fencing || true)" = "401" ]; then
+    break
+  fi
+  sleep 1
+done
+
+CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://10.99.0.1:3210/api/fencing)
+TITLE=$(curl -s --max-time 5 http://10.99.0.1:3210/ | grep -o '<title>[^<]*</title>' | head -n 1 || true)
+echo "    frostr verified: fencing_http=$CODE web_title=$TITLE"
+[ "$CODE" = "401" ]
+rm -f "$CACHE/t3-linux-x64" "$CACHE/client.tar.gz" "$CACHE/deploy-frostr.sh"
+REMOTE
+  ssh -t frostr "sudo bash /home/plebdev/.cache/p3code/deploy-frostr.sh"
+}
+
 for h in $HOSTS; do
   case "$h" in
     mac-mini) deploy_mac_mini ;;
     plebdev-ultra) deploy_plebdev_ultra ;;
     beelink|tower) deploy_nixos_host "$h" ;;
+    frostr) deploy_frostr ;;
     *)
       echo "Unknown host in --hosts: $h" >&2
       exit 1
