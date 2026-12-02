@@ -1,3 +1,6 @@
+> [!NOTE]
+> **P3 Code Fork:** You are viewing the docs inside **P3 Code** (`AustinKelsay/p3code`), an unofficial privacy-fenced fork of [T3 Code](https://github.com/pingdotgg/t3code). See the [P3 Code README](../README.md) and [Roadmap](./p3code/ROADMAP.md) for fork features; the guides below document upstream T3 Code behavior.
+
 # T3 Code docs
 
 ## Using T3 Code

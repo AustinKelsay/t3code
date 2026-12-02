@@ -39,7 +39,13 @@ import { createModelSelection, pickModelSelection } from "@t3tools/shared/model"
 import { resolvePastedPath } from "@t3tools/shared/path";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
-import { APP_VERSION, HOSTED_APP_CHANNEL, HOSTED_APP_CHANNEL_LABEL } from "../../branding";
+import {
+  APP_VERSION,
+  FORK_REPOSITORY_URL,
+  HOSTED_APP_CHANNEL,
+  HOSTED_APP_CHANNEL_LABEL,
+  UPSTREAM_REPOSITORY_URL,
+} from "../../branding";
 import { AboutVersionTitle } from "./AboutVersionTitle";
 import { CliCommandSettingsRow } from "./CliCommandSettingsRow";
 import { MobileAppSettingsRow } from "./MobileAppSettingsRow";
@@ -2672,6 +2678,32 @@ export function AboutSettingsPanel() {
             />
           </>
         )}
+        <SettingsRow
+          title={gt("P3 Code (unofficial fork)")}
+          description={gt(
+            "Plebdev's Practically Private Code: an independent, privacy-fenced fork of T3 Code. Not affiliated with, endorsed by, or maintained by T3 Tools, Inc.",
+          )}
+          control={
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <Button
+                render={<a href={FORK_REPOSITORY_URL} target="_blank" rel="noreferrer noopener" />}
+                size="sm"
+                variant="outline"
+              >
+                <T>Source</T>
+              </Button>
+              <Button
+                render={
+                  <a href={UPSTREAM_REPOSITORY_URL} target="_blank" rel="noreferrer noopener" />
+                }
+                size="sm"
+                variant="outline"
+              >
+                <T>Upstream</T>
+              </Button>
+            </div>
+          }
+        />
         <MobileAppSettingsRow />
         {primaryEnvironmentId === null ? null : (
           <SettingsRow
