@@ -9,22 +9,27 @@ set -euo pipefail
 #   ./scripts/sync-fenced-fork.sh                  # rebase, test, build desktop bundle
 #   ./scripts/sync-fenced-fork.sh --dmg            # also build macOS arm64 DMG
 #   ./scripts/sync-fenced-fork.sh --deploy         # rebase, test, build macOS+Linux, deploy fleet
+#   ./scripts/sync-fenced-fork.sh --deploy --bots  # also deploy the 4 fleet Hermes bot servers
 #   ./scripts/sync-fenced-fork.sh --no-sync --deploy
 #                                                  # skip git rebase; build + deploy current HEAD
 #   ./scripts/sync-fenced-fork.sh --install-local  # install latest built DMG into /Applications/P3 Code.app
 #   ./scripts/sync-fenced-fork.sh --push           # force-with-lease push feat/fenced-threads to origin
 #   ./scripts/sync-fenced-fork.sh --hosts "mac-mini beelink" --no-sync --deploy
-#                                                  # deploy to a subset of hosts
+#                                                  # deploy to a subset of hosts/bots
+#                                                  # valid targets: mac-mini plebdev-ultra beelink tower frostr
+#                                                  #                minibot ultrabot beebot towerbot
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BRANCH="feat/fenced-threads"
 NODE_SEA_VERSION="26.13.1"
 NODE_SEA_DIR="$HOME/.cache/p3code-node/node-v${NODE_SEA_VERSION}-darwin-arm64"
 DEFAULT_HOSTS="mac-mini plebdev-ultra beelink tower frostr"
+DEFAULT_BOTS="minibot ultrabot beebot towerbot"
 
 DO_SYNC=1
 BUILD_DMG=0
 DO_DEPLOY=0
+INCLUDE_BOTS=0
 SKIP_BUILD=0
 INSTALL_LOCAL_ONLY=0
 PUSH_ORIGIN=0
@@ -39,6 +44,11 @@ while [[ $# -gt 0 ]]; do
       DO_DEPLOY=1
       BUILD_DMG=1
       ;;
+    --bots)
+      INCLUDE_BOTS=1
+      DO_DEPLOY=1
+      BUILD_DMG=1
+      ;;
     --install-local) INSTALL_LOCAL_ONLY=1 ;;
     --push) PUSH_ORIGIN=1 ;;
     --hosts)
@@ -50,7 +60,7 @@ while [[ $# -gt 0 ]]; do
       fi
       ;;
     -h|--help)
-      sed -n '4,17p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '4,20p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -60,6 +70,14 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+if [[ "$INCLUDE_BOTS" -eq 1 ]]; then
+  for bot in $DEFAULT_BOTS; do
+    if [[ " $HOSTS " != *" $bot "* ]]; then
+      HOSTS="$HOSTS $bot"
+    fi
+  done
+fi
 
 cd "$REPO_ROOT"
 
@@ -181,9 +199,21 @@ if [[ "$DO_DEPLOY" -eq 0 ]]; then
   exit 0
 fi
 
-# Build macOS arm64 standalone CLI archive (for mac-mini)
+SHORT_SHA="$(git rev-parse --short HEAD)"
+
+# Determine required target platform builds
+NEED_MAC_CLI=0
+NEED_LINUX=0
+for h in $HOSTS; do
+  case "$h" in
+    mac-mini|minibot) NEED_MAC_CLI=1 ;;
+    *) NEED_LINUX=1 ;;
+  esac
+done
+
+# Build macOS arm64 standalone CLI archive (for mac-mini and minibot)
 MAC_ARCHIVE="$REPO_ROOT/release/t3-${VERSION}-p3code-darwin-arm64.tar.gz"
-if [[ "$SKIP_BUILD" -eq 0 && " $HOSTS " == *" mac-mini "* ]]; then
+if [[ "$NEED_MAC_CLI" -eq 1 && ( "$SKIP_BUILD" -eq 0 || ! -f "$MAC_ARCHIVE" ) ]]; then
   echo "==> Building macOS arm64 standalone executable + CLI archive ($MAC_ARCHIVE)..."
   MAC_RESMON="$REPO_ROOT/native/resource-monitor/target/aarch64-apple-darwin/release/t3-resource-monitor"
   if [[ ! -x "$MAC_RESMON" ]]; then
@@ -200,14 +230,6 @@ if [[ "$SKIP_BUILD" -eq 0 && " $HOSTS " == *" mac-mini "* ]]; then
 fi
 
 # Cross-build Linux x64 standalone executable + clean web client tarball (for Linux hosts)
-NEED_LINUX=0
-for h in $HOSTS; do
-  if [[ "$h" != "mac-mini" ]]; then
-    NEED_LINUX=1
-    break
-  fi
-done
-
 CLIENT_TAR="/tmp/p3code-client-$$.tar.gz"
 LINUX_BIN="$REPO_ROOT/apps/server/dist-exe/t3-linux-x64"
 cleanup_tmp() {
@@ -490,12 +512,202 @@ REMOTE
   ssh -t frostr "sudo bash /home/plebdev/.cache/p3code/deploy-frostr.sh"
 }
 
+deploy_minibot() {
+  echo "==> Deploying to minibot (mac-mini LaunchDaemon ai.plebdevs.minibot-t3)..."
+  ssh mac-mini "mkdir -p ~/.cache/p3code"
+  scp "$MAC_ARCHIVE" "mac-mini:~/.cache/p3code/t3-minibot-darwin-arm64.tar.gz"
+  ssh mac-mini "cat > ~/.cache/p3code/deploy-minibot.sh && chmod 700 ~/.cache/p3code/deploy-minibot.sh" <<'REMOTE'
+#!/usr/bin/env bash
+set -euo pipefail
+DEST="/usr/local/lib/t3-code-minibot"
+PLIST="/Library/LaunchDaemons/ai.plebdevs.minibot-t3.plist"
+CACHE="/Users/plebdev/.cache/p3code"
+STAGE="/tmp/p3code-minibot-stage-$$"
+trap 'rm -rf "$STAGE"' EXIT
+
+rm -rf "$STAGE"
+mkdir -p "$STAGE"
+tar -xzf "$CACHE/t3-minibot-darwin-arm64.tar.gz" --strip-components=1 -C "$STAGE"
+[ -x "$STAGE/t3" ] && [ -f "$STAGE/client/index.html" ]
+[ -e "$STAGE/node_modules" ] || ln -s "$DEST/node_modules" "$STAGE/node_modules"
+"$STAGE/t3" --version
+
+launchctl bootout system/ai.plebdevs.minibot-t3 2>/dev/null || true
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  launchctl print system/ai.plebdevs.minibot-t3 >/dev/null 2>&1 || break
+  sleep 1
+done
+
+[ -x "$DEST/t3" ] && cp -a "$DEST/t3" "$DEST/t3.prev"
+cp -f "$STAGE/t3" "$DEST/t3"
+chmod 755 "$DEST/t3"
+chown root:wheel "$DEST/t3"
+
+rm -rf "$DEST/client.old"
+[ -d "$DEST/client" ] && mv "$DEST/client" "$DEST/client.old"
+cp -R "$STAGE/client" "$DEST/client"
+chown -R root:wheel "$DEST/client"
+rm -rf "$DEST/client.old" "$DEST"/._* "$DEST/client"/._*
+
+launchctl bootstrap system "$PLIST" 2>/dev/null || true
+launchctl kickstart -k system/ai.plebdevs.minibot-t3
+
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  if [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 http://100.121.44.62:3210/api/fencing || true)" = "401" ]; then
+    break
+  fi
+  sleep 1
+done
+
+CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://100.121.44.62:3210/api/fencing)
+TITLE=$(curl -s --max-time 5 http://100.121.44.62:3210/ | grep -o '<title>[^<]*</title>' | head -n 1 || true)
+echo "    minibot verified: fencing_http=$CODE web_title=$TITLE"
+[ "$CODE" = "401" ]
+rm -f "$CACHE/t3-minibot-darwin-arm64.tar.gz" "$CACHE/deploy-minibot.sh"
+REMOTE
+  ssh -t mac-mini "sudo bash /Users/plebdev/.cache/p3code/deploy-minibot.sh"
+}
+
+deploy_ultrabot() {
+  echo "==> Deploying to ultrabot (plebdev-ultra systemd ultrabot-t3.service)..."
+  ssh plebdev-ultra "mkdir -p ~/.cache/p3code"
+  scp "$LINUX_BIN" "plebdev-ultra:~/.cache/p3code/t3-ultrabot-linux-x64"
+  scp "$CLIENT_TAR" "plebdev-ultra:~/.cache/p3code/client-ultrabot.tar.gz"
+  ssh plebdev-ultra "cat > ~/.cache/p3code/deploy-ultrabot.sh && chmod 700 ~/.cache/p3code/deploy-ultrabot.sh" <<'REMOTE'
+#!/usr/bin/env bash
+set -euo pipefail
+DEST="/usr/local/lib/t3-code-ultrabot"
+CACHE="/home/plebdev/.cache/p3code"
+STAGE="/tmp/p3code-ultrabot-stage-$$"
+trap 'rm -rf "$STAGE"' EXIT
+
+rm -rf "$STAGE"
+mkdir -p "$STAGE/client"
+cp "$CACHE/t3-ultrabot-linux-x64" "$STAGE/t3"
+chmod 755 "$STAGE/t3"
+ln -s "$DEST/node_modules" "$STAGE/node_modules"
+"$STAGE/t3" --version
+
+tar -xzf "$CACHE/client-ultrabot.tar.gz" --strip-components=1 -C "$STAGE/client"
+[ -f "$STAGE/client/index.html" ]
+
+systemctl stop ultrabot-t3.service || true
+
+cp -f "$STAGE/t3" "$DEST/t3.new"
+chmod 755 "$DEST/t3.new"
+chown root:root "$DEST/t3.new"
+mv "$DEST/t3.new" "$DEST/t3"
+
+rm -rf "$DEST/client.old"
+[ -d "$DEST/client" ] && mv "$DEST/client" "$DEST/client.old"
+cp -R "$STAGE/client" "$DEST/client"
+chown -R root:root "$DEST/client"
+rm -rf "$DEST/client.old" "$DEST"/._* "$DEST/client"/._*
+
+systemctl start ultrabot-t3.service
+
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  if [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 http://100.75.199.47:3210/api/fencing || true)" = "401" ]; then
+    break
+  fi
+  sleep 1
+done
+
+CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://100.75.199.47:3210/api/fencing)
+TITLE=$(curl -s --max-time 5 http://100.75.199.47:3210/ | grep -o '<title>[^<]*</title>' | head -n 1 || true)
+echo "    ultrabot verified: fencing_http=$CODE web_title=$TITLE"
+[ "$CODE" = "401" ]
+rm -f "$CACHE/t3-ultrabot-linux-x64" "$CACHE/client-ultrabot.tar.gz" "$CACHE/deploy-ultrabot.sh"
+REMOTE
+  ssh -t plebdev-ultra "sudo bash /home/plebdev/.cache/p3code/deploy-ultrabot.sh"
+}
+
+deploy_nixos_bot() {
+  local host="$1"
+  local bot="$2"
+  local service="$3"
+  local bind_ip="$4"
+  echo "==> Deploying to $bot ($host NixOS systemd $service)..."
+  ssh "$host" "mkdir -p ~/.cache/p3code"
+  scp "$LINUX_BIN" "${host}:~/.cache/p3code/t3-${bot}-linux-x64"
+  scp "$CLIENT_TAR" "${host}:~/.cache/p3code/client-${bot}.tar.gz"
+  ssh "$host" "cat > ~/.cache/p3code/deploy-${bot}.sh && chmod 700 ~/.cache/p3code/deploy-${bot}.sh" <<REMOTE
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="/opt/p3-code"
+BASE_DIR="\$ROOT/current"
+DEST="\$ROOT/${VERSION}-p3code-linux-x64-${SHORT_SHA}"
+TMP_DIR="\$ROOT/.staging-${VERSION}-${SHORT_SHA}-\$\$"
+CACHE="/home/plebdevs/.cache/p3code"
+SERVICE="${service}"
+BIND_IP="${bind_ip}"
+BOT="${bot}"
+
+if [ ! -x "\$BASE_DIR/t3" ]; then
+  echo "No existing runtime at \$BASE_DIR on \$BOT" >&2
+  exit 1
+fi
+
+rm -rf "\$TMP_DIR"
+mkdir -p "\$TMP_DIR/client"
+for item in lib node_modules resource-monitor; do
+  [ -e "\$BASE_DIR/\$item" ] && cp -a "\$BASE_DIR/\$item" "\$TMP_DIR/\$item"
+done
+
+cp "\$CACHE/t3-\${BOT}-linux-x64" "\$TMP_DIR/t3"
+chmod 755 "\$TMP_DIR/t3"
+if ! "\$TMP_DIR/t3" --version >/dev/null 2>&1; then
+  PE=\$(ls -d /nix/store/*patchelf*/bin/patchelf 2>/dev/null | head -n 1 || true)
+  if [ -z "\$PE" ]; then
+    echo "Binary failed --version and patchelf not found on \$BOT" >&2
+    exit 1
+  fi
+  INTERP=\$("\$PE" --print-interpreter "\$BASE_DIR/t3")
+  RPATH=\$("\$PE" --print-rpath "\$BASE_DIR/t3")
+  "\$PE" --set-interpreter "\$INTERP" --set-rpath "\$RPATH" "\$TMP_DIR/t3"
+fi
+"\$TMP_DIR/t3" --version
+
+tar -xzf "\$CACHE/client-\${BOT}.tar.gz" --strip-components=1 -C "\$TMP_DIR/client"
+[ -f "\$TMP_DIR/client/index.html" ]
+rm -rf "\$TMP_DIR"/._* "\$TMP_DIR/client"/._*
+chown -R root:root "\$TMP_DIR"
+
+systemctl stop "\$SERVICE" || true
+rm -rf "\$DEST.old"
+[ -d "\$DEST" ] && mv "\$DEST" "\$DEST.old"
+mv "\$TMP_DIR" "\$DEST"
+ln -sfn "\$DEST" "\$ROOT/current"
+rm -rf "\$DEST.old"
+
+systemctl start "\$SERVICE"
+
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  if [ "\$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://\${BIND_IP}:3210/api/fencing" || true)" = "401" ]; then
+    break
+  fi
+  sleep 1
+done
+
+CODE=\$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://\${BIND_IP}:3210/api/fencing")
+TITLE=\$(curl -s --max-time 5 "http://\${BIND_IP}:3210/" | grep -o '<title>[^<]*</title>' | head -n 1 || true)
+echo "    \${BOT} verified: fencing_http=\$CODE web_title=\$TITLE"
+[ "\$CODE" = "401" ]
+rm -f "\$CACHE/t3-\${BOT}-linux-x64" "\$CACHE/client-\${BOT}.tar.gz" "\$CACHE/deploy-\${BOT}.sh"
+REMOTE
+  ssh -t "$host" "sudo bash /home/plebdevs/.cache/p3code/deploy-${bot}.sh"
+}
+
 for h in $HOSTS; do
   case "$h" in
     mac-mini) deploy_mac_mini ;;
     plebdev-ultra) deploy_plebdev_ultra ;;
     beelink|tower) deploy_nixos_host "$h" ;;
     frostr) deploy_frostr ;;
+    minibot) deploy_minibot ;;
+    ultrabot) deploy_ultrabot ;;
+    beebot) deploy_nixos_bot "beelink" "beebot" "beebot-t3.service" "100.73.248.46" ;;
+    towerbot) deploy_nixos_bot "tower" "towerbot" "towerbot-t3.service" "100.103.138.119" ;;
     *)
       echo "Unknown host in --hosts: $h" >&2
       exit 1
