@@ -60,6 +60,7 @@ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.t
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import {
   FencingService,
+  formatFencedProviderDisplayName,
   isFencingConfigured,
   isIsolatedCloudDelegateWorkspace,
   isProjectFencedIfConfigured,
@@ -1571,10 +1572,17 @@ const make = Effect.gen(function* () {
               !(yield* isProviderPrivateIfConfigured(input.modelSelection.instanceId)) &&
               (yield* isProjectFencedIfConfigured(input.projectId))
             ) {
+              const currentSettings = yield* serverSettings.getSettings.pipe(
+                Effect.orElseSucceed(() => undefined),
+              );
+              const providerLabel = formatFencedProviderDisplayName(
+                currentSettings,
+                input.modelSelection.instanceId,
+              );
               return yield* new ThreadManagement.ThreadManagementProviderInstanceDisabledError({
                 projectId: input.projectId,
                 instanceId: input.modelSelection.instanceId,
-                detail: `This project is fenced and cannot use non-private provider "${input.modelSelection.instanceId}". Choose a private provider or unfence the project first.`,
+                detail: `This project is fenced and cannot use non-private provider "${providerLabel}". Choose a private provider or unfence the project first.`,
               });
             }
           }),

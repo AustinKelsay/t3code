@@ -268,7 +268,7 @@ it.effect(
       Layer.provide(
         ServerSettings.layerTest({
           providerInstances: {
-            [cloudInstanceId]: { driver: "codex", enabled: true },
+            [cloudInstanceId]: { driver: "codex", displayName: "plus", enabled: true },
             [privateInstanceId]: { driver: "pi", enabled: true },
           },
         }),
@@ -302,6 +302,8 @@ it.effect(
         ThreadManagementService.ThreadManagementProviderInstanceDisabledError,
       );
       expect(createBlocked.message).toContain("fenced");
+      expect(createBlocked.message).toContain('"Codex (plus)"');
+      expect(createBlocked.message).not.toContain(cloudInstanceId);
 
       // 2. Creating a thread in a fenced project with a private model succeeds.
       yield* threads.dispatch({

@@ -564,4 +564,50 @@ describe("FencingService", () => {
         ),
       ),
   );
+
+  it("formats friendly provider display names for fenced error messages", () => {
+    const settings = {
+      providerInstances: {
+        "codex_147b4925-6f31-4bc1-8d0f-73d59fd70d00": {
+          driver: "codex" as const,
+          displayName: "plus",
+        },
+        antigravity_finite_vip: {
+          driver: "antigravity" as const,
+          displayName: "Antigravity · austinkelsay11",
+        },
+        grok_build: {
+          driver: "acpRegistry" as const,
+          displayName: "Grok Build",
+        },
+        claudeAgent_plain: {
+          driver: "claudeAgent" as const,
+        },
+      },
+    };
+    assert.strictEqual(
+      FencingService.formatFencedProviderDisplayName(
+        settings,
+        "codex_147b4925-6f31-4bc1-8d0f-73d59fd70d00",
+      ),
+      "Codex (plus)",
+    );
+    assert.strictEqual(
+      FencingService.formatFencedProviderDisplayName(settings, "antigravity_finite_vip"),
+      "Antigravity · austinkelsay11",
+    );
+    assert.strictEqual(
+      FencingService.formatFencedProviderDisplayName(settings, "grok_build"),
+      "Grok Build",
+    );
+    assert.strictEqual(
+      FencingService.formatFencedProviderDisplayName(settings, "claudeAgent_plain"),
+      "Claude",
+    );
+    assert.strictEqual(FencingService.formatFencedProviderDisplayName(undefined, "codex"), "Codex");
+    assert.strictEqual(
+      FencingService.formatFencedProviderDisplayName(undefined, "custom_raw_id"),
+      "custom_raw_id",
+    );
+  });
 });

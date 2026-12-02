@@ -78,6 +78,7 @@ import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   FencingService,
+  formatFencedProviderDisplayName,
   isFencingConfigured,
   isIsolatedCloudDelegateWorkspace,
   isProjectFencedIfConfigured,
@@ -682,10 +683,17 @@ const make = Effect.gen(function* () {
                 if (!(yield* isFencingConfigured)) return;
                 if (yield* isProviderPrivateIfConfigured(input.instanceId)) return;
                 if (yield* isProjectFencedIfConfigured(input.projectId)) {
+                  const currentSettings = yield* serverSettings.getSettings.pipe(
+                    Effect.orElseSucceed(() => undefined),
+                  );
+                  const providerLabel = formatFencedProviderDisplayName(
+                    currentSettings,
+                    input.instanceId,
+                  );
                   return yield* new ThreadManagementProviderInstanceDisabledError({
                     projectId: input.projectId,
                     instanceId: input.instanceId,
-                    detail: `This project is fenced and cannot use non-private provider "${input.instanceId}". Choose a private provider or unfence the project first.`,
+                    detail: `This project is fenced and cannot use non-private provider "${providerLabel}". Choose a private provider or unfence the project first.`,
                   });
                 }
               }),
@@ -719,10 +727,17 @@ const make = Effect.gen(function* () {
                       ? yield* isProjectFencedIfConfigured(input.projectId)
                       : (yield* resolveThreadFenceIfConfigured(shell)).fenced;
                 if (fenced) {
+                  const currentSettings = yield* serverSettings.getSettings.pipe(
+                    Effect.orElseSucceed(() => undefined),
+                  );
+                  const providerLabel = formatFencedProviderDisplayName(
+                    currentSettings,
+                    input.instanceId,
+                  );
                   return yield* new ThreadManagementProviderInstanceDisabledError({
                     projectId: input.projectId,
                     instanceId: input.instanceId,
-                    detail: `This thread is fenced and cannot use non-private provider "${input.instanceId}". Unfence the thread first or choose a private provider.`,
+                    detail: `This thread is fenced and cannot use non-private provider "${providerLabel}". Unfence the thread first or choose a private provider.`,
                   });
                 }
               }),

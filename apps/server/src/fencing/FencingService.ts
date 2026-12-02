@@ -5,8 +5,11 @@ import * as NodePath from "node:path";
 import {
   ModelSelection,
   OrchestratorMcpFailure,
+  PROVIDER_DISPLAY_NAMES,
   type ProjectId,
+  type ProviderDriverKind,
   type ProviderInstanceId,
+  type ServerSettings as ServerSettingsContract,
   type ThreadId,
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
@@ -768,6 +771,24 @@ export const assertCanTransferRawHistoryToProviderIfConfigured = Effect.fn(
     message: fencedRawHistoryCloudMessage(input.targetProviderInstanceId),
   });
 });
+
+export function formatFencedProviderDisplayName(
+  settings: Pick<ServerSettingsContract, "providerInstances"> | undefined,
+  instanceId: ProviderInstanceId | string,
+): string {
+  const entry = settings?.providerInstances[instanceId];
+  if (entry !== undefined) {
+    const customName = entry.displayName?.trim();
+    const driverName =
+      entry.driver === "acpRegistry" ? undefined : PROVIDER_DISPLAY_NAMES[entry.driver];
+    if (customName && driverName && !customName.toLowerCase().includes(driverName.toLowerCase())) {
+      return `${driverName} (${customName})`;
+    }
+    if (customName) return customName;
+    if (driverName) return driverName;
+  }
+  return PROVIDER_DISPLAY_NAMES[instanceId as ProviderDriverKind] ?? instanceId;
+}
 
 const ISOLATED_CLOUD_DELEGATE_DIR_PREFIX = "p3-fenced-cloud-delegate-";
 
