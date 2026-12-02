@@ -52,6 +52,9 @@ const FencingMutationSchema = Schema.Union([
     action: Schema.Literal("set_private_text_generation_model"),
     modelSelection: Schema.NullOr(ModelSelection),
   }),
+  Schema.Struct({
+    action: Schema.Literal("recover_corrupt_state"),
+  }),
 ]);
 
 const decodeMutation = Schema.decodeUnknownEffect(FencingMutationSchema);
@@ -125,6 +128,8 @@ const postFencingRoute = HttpRouter.add(
           return fencing.resetThreadFence(mutation.threadId);
         case "set_private_text_generation_model":
           return fencing.setPrivateTextGenerationModelSelection(mutation.modelSelection);
+        case "recover_corrupt_state":
+          return fencing.recoverCorruptState;
       }
     })();
     return HttpServerResponse.jsonUnsafe(snapshot, {
@@ -139,8 +144,20 @@ const postFencingRoute = HttpRouter.add(
         Effect.logWarning(error.message, { filePath: error.filePath, cause: error.cause }).pipe(
           Effect.as(
             HttpServerResponse.jsonUnsafe(
-              { error: "fencing_persistence_failed", message: error.message },
-              { status: 500, headers: { "cache-control": "private, no-store" } },
+              {
+                error:
+                  error.operation === "read"
+                    ? "fencing_state_corrupt"
+                    : "fencing_persistence_failed",
+                message:
+                  error.operation === "read" && typeof error.cause === "string"
+                    ? error.cause
+                    : error.message,
+              },
+              {
+                status: error.operation === "read" ? 409 : 500,
+                headers: { "cache-control": "private, no-store" },
+              },
             ),
           ),
         ),

@@ -1,10 +1,12 @@
 import type { EnvironmentId, ModelSelection } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { msg } from "gt-react";
 import { useEffect } from "react";
 import { create } from "zustand";
 
 import { readLocalStorageValue, writeLocalStorageValue } from "../hooks/useLocalStorage";
+import { m } from "../i18n/messages";
 import { readDesktopPrimaryBearerToken } from "../environments/primary/desktopAuth";
 import { resolvePrimaryEnvironmentHttpUrl } from "../environments/primary/target";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -26,9 +28,10 @@ export interface FencingState {
 export interface FencingSnapshot {
   readonly state: FencingState;
   readonly defaultPrivateProviderInstanceIds: ReadonlyArray<string>;
+  readonly corrupt?: boolean | undefined;
 }
 
-export type ThreadFenceReason = "thread" | "project" | "provider" | "unfenced" | "open";
+export type ThreadFenceReason = "thread" | "project" | "provider" | "unfenced" | "open" | "corrupt";
 
 export interface ThreadFenceResolution {
   readonly fenced: boolean;
@@ -54,87 +57,25 @@ const EMPTY_FENCING_SNAPSHOT: FencingSnapshot = {
   defaultPrivateProviderInstanceIds: [],
 };
 
-const KNOWN_CLOUD_DRIVERS: ReadonlySet<string> = new Set([
-  "codex",
-  "claudeAgent",
-  "antigravity",
-  "opencode",
-  "grok",
-  "cursor",
-]);
-
-const KNOWN_CLOUD_INSTANCE_PATTERN =
-  /^(?:codex|claudeagent|antigravity|opencode|grok|cursor)(?:$|[_\-.:])/i;
-
-const KNOWN_CLOUD_TEXT_GENERATOR_HOST_SUFFIXES: ReadonlyArray<string> = [
-  "openai.com",
-  "anthropic.com",
-  "openrouter.ai",
-  "groq.com",
-  "googleapis.com",
-  "x.ai",
-  "mistral.ai",
-  "together.xyz",
-  "fireworks.ai",
-  "deepseek.com",
-  "perplexity.ai",
-  "cohere.com",
-  "cohere.ai",
-  "cerebras.ai",
-  "sambanova.ai",
-  "moonshot.cn",
-  "moonshot.ai",
-  "minimax.chat",
-  "minimaxi.com",
-  "z.ai",
-  "bigmodel.cn",
-  "aliyuncs.com",
-  "openai.azure.com",
-  "inference.ai.azure.com",
-  "models.github.ai",
-  "githubcopilot.com",
-  "amazonaws.com",
-  "baseten.co",
-  "replicate.com",
-  "novita.ai",
-  "hyperbolic.xyz",
-  "deepinfra.com",
-  "siliconflow.cn",
-  "chutes.ai",
-];
-
-export function isKnownCloudBaseUrl(baseUrl: string): boolean {
-  try {
-    const hostname = new URL(baseUrl).hostname.toLowerCase();
-    return KNOWN_CLOUD_TEXT_GENERATOR_HOST_SUFFIXES.some(
-      (suffix) => hostname === suffix || hostname.endsWith(`.${suffix}`),
-    );
-  } catch {
-    return false;
-  }
-}
-
 export function isProviderPrivateInSnapshot(
   snapshot: FencingSnapshot | undefined,
   providerInstanceId: string,
   _displayName?: string | null,
-  driver?: string | null,
-  baseUrl?: string | null,
+  _driver?: string | null,
+  _baseUrl?: string | null,
 ): boolean {
+  if (snapshot?.corrupt === true) return false;
   const state = snapshot?.state;
-  if (state?.privateProviderInstanceIds.includes(providerInstanceId)) return true;
-  if (state?.cloudProviderInstanceIds.includes(providerInstanceId)) return false;
-  if (snapshot?.defaultPrivateProviderInstanceIds.includes(providerInstanceId)) return true;
-  if (driver && KNOWN_CLOUD_DRIVERS.has(driver)) return false;
-  if (baseUrl) return !isKnownCloudBaseUrl(baseUrl);
-  if (KNOWN_CLOUD_INSTANCE_PATTERN.test(providerInstanceId)) return false;
-  return true;
+  if (!state) return false;
+  if (state.cloudProviderInstanceIds.includes(providerInstanceId)) return false;
+  return state.privateProviderInstanceIds.includes(providerInstanceId);
 }
 
 export function isProjectFencedInSnapshot(
   snapshot: FencingSnapshot | undefined,
   projectId: string,
 ): boolean {
+  if (snapshot?.corrupt === true) return true;
   return snapshot?.state.fencedProjectIds.includes(projectId) === true;
 }
 
@@ -142,6 +83,9 @@ export function resolveThreadFenceInSnapshot(
   snapshot: FencingSnapshot | undefined,
   thread: FencableClientThread,
 ): ThreadFenceResolution {
+  if (snapshot?.corrupt === true) {
+    return { fenced: true, reason: "corrupt" };
+  }
   const state = snapshot?.state;
   if (state?.unfencedThreadIds.includes(thread.id)) {
     return { fenced: false, reason: "unfenced" };
@@ -222,10 +166,18 @@ async function resolveAuthorizationForEnvironment(
   return null;
 }
 
-async function fencingFetch(
+type FencingFetchOutcome =
+  | { readonly ok: true; readonly snapshot: FencingSnapshot }
+  | { readonly ok: false; readonly error: string };
+
+function environmentLabelFor(environmentId: EnvironmentId): string {
+  return readConnectionForEnvironment(environmentId)?.label ?? environmentId;
+}
+
+async function fencingFetchDetailed(
   environmentId: EnvironmentId,
   init: RequestInit,
-): Promise<FencingSnapshot | null> {
+): Promise<FencingFetchOutcome> {
   const prepared = readConnectionForEnvironment(environmentId);
   const primaryEnvId = readPrimaryEnvironmentId();
   const baseUrl =
@@ -233,10 +185,14 @@ async function fencingFetch(
     (primaryEnvId !== null && environmentId === primaryEnvId && typeof window !== "undefined"
       ? resolvePrimaryEnvironmentHttpUrl("/").replace(/\/+$/, "")
       : null);
-  if (!baseUrl) return null;
+  if (!baseUrl) {
+    return { ok: false, error: m(msg("Environment is not connected.")) };
+  }
 
   const auth = await resolveAuthorizationForEnvironment(environmentId, baseUrl);
-  if (!auth) return null;
+  if (!auth) {
+    return { ok: false, error: m(msg("Missing authorization for this environment.")) };
+  }
 
   const url = `${baseUrl.replace(/\/+$/, "")}/api/fencing`;
   const headers = new Headers(init.headers);
@@ -251,8 +207,27 @@ async function fencingFetch(
     headers,
     credentials: auth.credentials,
   });
-  if (!response.ok) return null;
-  return (await response.json()) as FencingSnapshot;
+  if (!response.ok) {
+    let message = `Server returned HTTP ${response.status}.`;
+    try {
+      const payload = (await response.json()) as { readonly message?: unknown } | null;
+      if (typeof payload?.message === "string" && payload.message.trim().length > 0) {
+        message = payload.message.trim();
+      }
+    } catch {
+      // Ignore non-JSON error bodies.
+    }
+    return { ok: false, error: message };
+  }
+  return { ok: true, snapshot: (await response.json()) as FencingSnapshot };
+}
+
+async function fencingFetch(
+  environmentId: EnvironmentId,
+  init: RequestInit,
+): Promise<FencingSnapshot | null> {
+  const outcome = await fencingFetchDetailed(environmentId, init);
+  return outcome.ok ? outcome.snapshot : null;
 }
 
 const FAILED_RETRY_COOLDOWN_MS = 5_000;
@@ -312,10 +287,7 @@ const inflightLoads = new Set<string>();
 const REQUEST_TIMEOUT_MS = 15_000;
 const requestQueueByEnv = new Map<string, Promise<unknown>>();
 
-function runInOrder(
-  environmentId: EnvironmentId,
-  request: () => Promise<FencingSnapshot | null>,
-): Promise<FencingSnapshot | null> {
+function runInOrder<T>(environmentId: EnvironmentId, request: () => Promise<T>): Promise<T> {
   const result = (requestQueueByEnv.get(environmentId) ?? Promise.resolve()).then(request);
   requestQueueByEnv.set(
     environmentId,
@@ -436,44 +408,86 @@ type FencingMutation =
   | {
       readonly action: "set_private_text_generation_model";
       readonly modelSelection: ModelSelection | null;
+    }
+  | { readonly action: "recover_corrupt_state" };
+
+export type FencingMutationResult =
+  | {
+      readonly ok: true;
+      readonly environmentId: EnvironmentId;
+      readonly environmentLabel: string;
+      readonly snapshot: FencingSnapshot;
+    }
+  | {
+      readonly ok: false;
+      readonly environmentId: EnvironmentId;
+      readonly environmentLabel: string;
+      readonly error: string;
     };
 
-function mutateFencing(
+function mutateFencingDetailed(
   environmentId: EnvironmentId,
   mutation: FencingMutation,
-): Promise<FencingSnapshot | null> {
-  return runInOrder(environmentId, () => sendFencingMutation(environmentId, mutation));
+): Promise<FencingMutationResult> {
+  return runInOrder(environmentId, () => sendFencingMutationDetailed(environmentId, mutation));
 }
 
-async function sendFencingMutation(
+async function sendFencingMutationDetailed(
   environmentId: EnvironmentId,
   mutation: FencingMutation,
-): Promise<FencingSnapshot | null> {
+): Promise<FencingMutationResult> {
+  const environmentLabel = environmentLabelFor(environmentId);
   try {
-    const snapshot = await fencingFetch(environmentId, {
+    const outcome = await fencingFetchDetailed(environmentId, {
       method: "POST",
       body: JSON.stringify(mutation),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
-    if (snapshot) {
+    if (outcome.ok) {
       lastFailureAtByEnv.delete(environmentId);
-      useFencingStore.getState().setSnapshot(environmentId, snapshot);
+      useFencingStore.getState().setSnapshot(environmentId, outcome.snapshot);
+      return { ok: true, environmentId, environmentLabel, snapshot: outcome.snapshot };
     }
-    return snapshot;
-  } catch {
-    return null;
+    return { ok: false, environmentId, environmentLabel, error: outcome.error };
+  } catch (error) {
+    return {
+      ok: false,
+      environmentId,
+      environmentLabel,
+      error: error instanceof Error && error.message ? error.message : m(msg("Request failed.")),
+    };
   }
 }
 
-export function setProviderPrivate(
+async function mutateFencing(
+  environmentId: EnvironmentId,
+  mutation: FencingMutation,
+): Promise<FencingSnapshot | null> {
+  const result = await mutateFencingDetailed(environmentId, mutation);
+  return result.ok ? result.snapshot : null;
+}
+
+export function setProviderPrivateDetailed(
   environmentId: EnvironmentId,
   providerInstanceId: string,
   isPrivate: boolean,
 ) {
-  return mutateFencing(environmentId, {
+  return mutateFencingDetailed(environmentId, {
     action: "set_provider_private",
     providerInstanceId,
     isPrivate,
+  });
+}
+
+export function setProjectFencedDetailed(
+  environmentId: EnvironmentId,
+  projectId: string,
+  fenced: boolean,
+) {
+  return mutateFencingDetailed(environmentId, {
+    action: "set_project_fenced",
+    projectId,
+    fenced,
   });
 }
 
@@ -485,8 +499,12 @@ export function setProjectFenced(environmentId: EnvironmentId, projectId: string
   });
 }
 
-export function setThreadFenced(environmentId: EnvironmentId, threadId: string, fenced: boolean) {
-  return mutateFencing(environmentId, {
+export function setThreadFencedDetailed(
+  environmentId: EnvironmentId,
+  threadId: string,
+  fenced: boolean,
+) {
+  return mutateFencingDetailed(environmentId, {
     action: "set_thread_fenced",
     threadId,
     fenced,

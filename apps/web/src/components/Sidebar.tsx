@@ -305,8 +305,8 @@ import {
   isProjectFencedInSnapshot,
   readFencingSnapshot,
   resolveThreadFenceInSnapshot,
-  setProjectFenced,
-  setThreadFenced,
+  setProjectFencedDetailed,
+  setThreadFencedDetailed,
 } from "../state/fencing";
 import { moveProjectToBots, readProjectIsBot, useBotByProjectKey } from "../state/botProjects";
 import { SidebarFencingLoader, SidebarTabs } from "./sidebar/SidebarTabs";
@@ -1525,9 +1525,50 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           case "fence-project":
           case "unfence-project": {
             const nextFenced = clicked.value === "fence-project";
-            for (const ref of group.memberProjectRefs) {
-              await setProjectFenced(ref.environmentId, ref.projectId, nextFenced);
-            }
+            const applyProjectFence = async (
+              refs: ReadonlyArray<(typeof group.memberProjectRefs)[number]>,
+            ) => {
+              const results = await Promise.all(
+                refs.map(async (ref) => ({
+                  ref,
+                  outcome: await setProjectFencedDetailed(
+                    ref.environmentId,
+                    ref.projectId,
+                    nextFenced,
+                  ),
+                })),
+              );
+              const failed = results.filter((entry) => !entry.outcome.ok);
+              if (failed.length === 0) return;
+              const succeeded = results.filter((entry) => entry.outcome.ok);
+              const failedSummary = failed
+                .map((entry) =>
+                  entry.outcome.ok
+                    ? ""
+                    : `${entry.outcome.environmentLabel}: ${entry.outcome.error}`,
+                )
+                .join("; ");
+              const succeededNames = succeeded.map((entry) => entry.outcome.environmentLabel);
+              const description =
+                succeededNames.length > 0
+                  ? gt("Updated {succeeded}, but failed on {failed}", {
+                      succeeded: succeededNames.join(", "),
+                      failed: failedSummary,
+                    })
+                  : failedSummary;
+              toastManager.add({
+                type: "error",
+                title: nextFenced ? gt("Failed to fence project") : gt("Failed to unfence project"),
+                description,
+                actionProps: {
+                  children: gt("Retry"),
+                  onClick: () => {
+                    void applyProjectFence(failed.map((entry) => entry.ref));
+                  },
+                },
+              });
+            };
+            await applyProjectFence(group.memberProjectRefs);
             return;
           }
           case "move-to-bots":
@@ -3162,11 +3203,31 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             attemptUnpin(threadRef);
             return;
           case "fence":
-            void setThreadFenced(threadRef.environmentId, threadRef.threadId, true);
+          case "unfence": {
+            const nextFenced = clicked.value === "fence";
+            const applyThreadFence = async () => {
+              const outcome = await setThreadFencedDetailed(
+                threadRef.environmentId,
+                threadRef.threadId,
+                nextFenced,
+              );
+              if (!outcome.ok) {
+                toastManager.add({
+                  type: "error",
+                  title: nextFenced ? gt("Failed to fence thread") : gt("Failed to unfence thread"),
+                  description: `${outcome.environmentLabel}: ${outcome.error}`,
+                  actionProps: {
+                    children: gt("Retry"),
+                    onClick: () => {
+                      void applyThreadFence();
+                    },
+                  },
+                });
+              }
+            };
+            void applyThreadFence();
             return;
-          case "unfence":
-            void setThreadFenced(threadRef.environmentId, threadRef.threadId, false);
-            return;
+          }
           case "move-to-bots":
           case "move-to-threads":
             void moveProjectToBots(thread, clicked.value === "move-to-bots");

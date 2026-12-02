@@ -41,6 +41,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as FencingService from "../fencing/FencingService.ts";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -2495,6 +2496,125 @@ describe("OrchestratorMcpService provider resolution", () => {
         assert.equal(request.modelSelection.instanceId, altInstanceId);
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
     }),
+  );
+
+  it.effect(
+    "isolates cloud delegates from fenced threads into an empty workspace and blocks worktree checkouts",
+    () =>
+      Effect.gen(function* () {
+        const dispatched = yield* Ref.make<Array<OrchestrationV2ServerCommand>>([]);
+        const task = {
+          id: taskId,
+          threadId: parentThreadId,
+          runId: parentRunId,
+          parentNodeId,
+          origin: "app_owned",
+          createdBy: "agent",
+          driver: ProviderDriverKind.make("codex"),
+          providerInstanceId: codexInstanceId,
+          providerThreadId: null,
+          childThreadId,
+          nativeTaskRef: null,
+          prompt: "Scrubbed summary request.",
+          title: null,
+          model: "gpt-5.4",
+          status: "running",
+          result: null,
+          startedAt: null,
+          completedAt: null,
+        };
+        const layerDependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          FencingService.FencingService.layerTest({
+            fencedThreadIds: [parentThreadId],
+          }),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            getThreadShell: (threadId) =>
+              Effect.succeed(
+                threadId === parentThreadId
+                  ? {
+                      id: parentThreadId,
+                      projectId: ProjectId.make("project-mcp"),
+                      providerInstanceId: codexInstanceId,
+                      modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+                    }
+                  : null,
+              ) as never,
+            getThreadRecords: (threadId) =>
+              Effect.succeed(
+                threadId === parentThreadId ? parentProjection([task]) : childProjection,
+              ),
+            isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+            assertProviderInstanceEnabled: () => Effect.void,
+            dispatch: (command) =>
+              Ref.update(dispatched, (items) => [...items, command]).pipe(
+                Effect.as({
+                  sequence: 2,
+                  storedEvents: [
+                    {
+                      sequence: 1,
+                      commandId: null,
+                      event: { type: "subagent.updated", payload: task },
+                    },
+                  ],
+                } as never),
+              ),
+          }),
+          providerRegistryLayer([
+            providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+            }),
+          ]),
+          adapterRegistryLayer([codexInstanceId]),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+          ServerSettings.layerTest(),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const worktreeBlocked = yield* Effect.exit(
+            service.delegateTask(scope, {
+              task: "Scrubbed summary request.",
+              target: { providerInstanceId: codexInstanceId },
+              isolation: "worktree",
+              allowCloudFromFenced: true,
+              mode: "async",
+              clientRequestId: "delegate-fenced-cloud-worktree-1",
+            }),
+          );
+          assert.equal(worktreeBlocked._tag, "Failure");
+          if (worktreeBlocked._tag === "Failure") {
+            assert.include(String(worktreeBlocked.cause), "cannot check out a repository worktree");
+          }
+
+          const result = yield* service.delegateTask(scope, {
+            task: "Scrubbed summary request.",
+            target: { providerInstanceId: codexInstanceId },
+            allowCloudFromFenced: true,
+            mode: "async",
+            clientRequestId: "delegate-fenced-cloud-isolated-1",
+          });
+          assert.equal(result.status, "running");
+          const commands = yield* Ref.get(dispatched);
+          assert.equal(commands.length, 1);
+          const request = commands[0] as {
+            workspaceStrategy?: { type: string; worktreePath?: string };
+          };
+          assert.equal(request.workspaceStrategy?.type, "existing_worktree");
+          assert.equal(
+            FencingService.isIsolatedCloudDelegateWorkspace(
+              request.workspaceStrategy?.worktreePath,
+            ),
+            true,
+          );
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
+      }),
   );
 
   it.effect.each(["async", "wait"] as const)(

@@ -56,6 +56,7 @@ import {
   isCallerPrivateIfConfigured,
   isFencingConfigured,
   isProjectFencedIfConfigured,
+  isProviderPrivateIfConfigured,
   resolveThreadFenceIfConfigured,
 } from "../../../fencing/FencingService.ts";
 import { ProjectToolkit } from "./tools.ts";
@@ -485,7 +486,17 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             : runtimeMode;
         if (!replaying) {
           if (yield* isFencingConfigured) {
-            let sourceFenced = yield* isProjectFencedIfConfigured(projectId);
+            const targetProjectFenced = yield* isProjectFencedIfConfigured(projectId);
+            if (
+              targetProjectFenced &&
+              !(yield* isProviderPrivateIfConfigured(modelSelection.instanceId))
+            ) {
+              return yield* new OrchestratorMcpFailure({
+                code: "capability_denied",
+                message: `Project is fenced and '${modelSelection.instanceId}' is a non-private (cloud) provider. Choose a private provider, unfence the project, or use delegate_task with allowCloudFromFenced: true for an isolated workspace.`,
+              });
+            }
+            let sourceFenced = targetProjectFenced;
             if (!sourceFenced && scope.thread !== undefined) {
               const callerShell = yield* context.threads
                 .getThreadShell(scope.thread.threadId)

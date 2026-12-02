@@ -30,9 +30,9 @@ P3 Code builds on the MIT-licensed [T3 Code](https://github.com/pingdotgg/t3code
 
 Keep sensitive conversations strictly on private/local providers so context never leaks to cloud models or external agents.
 
-- **Thread- and project-level fences:** Fence individual threads or entire projects from the sidebar or settings, backed by fail-closed persistence in a sidecar `fencing.json` file.
-- **Private-by-default local providers:** Non-cloud/local providers default to **private**, with per-provider and per-text-generator privacy controls in **Settings → Providers**.
-- **End-to-end hard wall:** Enforced across model switching (with an explicit confirmation guard before switching a fenced thread to a non-private provider), subagent delegation (`delegate_task` blocks cloud targets from fenced threads unless explicitly scrubbed and overridden with `allowCloudFromFenced`), MCP boundaries, scheduled tasks, and remote peers.
+- **Thread- and project-level fences:** Fence individual threads or entire projects from the sidebar or settings, backed by fail-closed persistence in a sidecar `fencing.json` file that refuses ordinary writes when corrupt until explicitly recovered (backing up the unreadable file first).
+- **Explicit private-provider opt-in:** No provider or text generator is assumed private automatically — mark each trusted local or self-hosted provider and text generator as **Private** in **Settings → Providers**.
+- **End-to-end hard wall:** Enforced server-side across thread creation, turns, and model switching (switching a fenced thread to a cloud model in the web UI prompts to unfence it first; stock mobile and other clients are hard-blocked until unfenced), subagent delegation (`delegate_task` and `create_threads` block cloud targets from fenced threads unless explicitly scrubbed and overridden with `allowCloudFromFenced`, and run authorized cloud delegates inside an isolated empty workspace), relay push/Live Activity awareness (fenced threads are never published), MCP boundaries, scheduled tasks, and remote peers.
 
 <p align="center">
   <img src="./docs/p3code/fence-guard-dialog.png" width="100%" alt="Fence guard confirmation dialog warning before switching a fenced thread to a non-private cloud provider" />
@@ -47,7 +47,7 @@ Keep sensitive conversations strictly on private/local providers so context neve
 Background helpers respect the same privacy boundary as interactive turns.
 
 - **Dedicated private text generation model:** Configure **Private text generation model** under **Settings → Threads** (searchable across settings, with All-environments scope) to power auto-titles, branch names, commit messages, PR descriptions, and voice cleanup on fenced threads and projects.
-- **Safe voice handling:** Cloud voice transcription is blocked on fenced threads. When no private text generation model is available, voice post-processing falls back cleanly to the raw transcript plus custom word aliases rather than calling a cloud model.
+- **Safe voice handling:** Cloud voice transcription is blocked on fenced threads and whenever fencing context is omitted (such as from an unedited mobile client). When no private text generation model is available, voice post-processing falls back cleanly to the raw transcript plus custom word aliases rather than calling a cloud model.
 
 <p align="center">
   <img src="./docs/p3code/settings-private-text-gen.png" width="100%" alt="Settings Threads page showing the dedicated Private text generation model setting set to Automatic (private)" />

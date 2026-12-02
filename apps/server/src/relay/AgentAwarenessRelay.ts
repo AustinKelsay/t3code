@@ -50,6 +50,11 @@ import {
 } from "../cloud/config.ts";
 import { EnvironmentSigningKey } from "../cloud/environmentKeys.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import {
+  FencingService,
+  isFencingConfigured,
+  resolveThreadFenceIfConfigured,
+} from "../fencing/FencingService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -433,6 +438,15 @@ export const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const signingKey = yield* EnvironmentSigningKey;
   const scope = yield* Effect.scope;
+  const makeFencing = Option.getOrUndefined(yield* Effect.serviceOption(FencingService));
+  const withMakeFencing = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.serviceOption(FencingService).pipe(
+      Effect.flatMap((callTimeFencing) =>
+        Option.isSome(callTimeFencing) || makeFencing === undefined
+          ? effect
+          : effect.pipe(Effect.provideService(FencingService, makeFencing)),
+      ),
+    );
   const startedAt = (yield* DateTime.now).epochMilliseconds;
   const catchUpRequests = yield* Queue.dropping<void>(1);
   const publishedStateByThreadRef = yield* Ref.make(new Map<ThreadId, string>());
@@ -582,8 +596,25 @@ export const make = Effect.gen(function* () {
 
     // Read only this thread; full shell reads would make each activity event scale with all threads.
     const threadShell = yield* readAwarenessThread(threadId);
-    yield* trackSubagentRequest(threadId, threadShell);
+    const threadFenced = yield* withMakeFencing(
+      Effect.gen(function* () {
+        if (threadShell === null || !(yield* isFencingConfigured)) return false;
+        const fullShell = yield* threads
+          .getThreadShell(threadId)
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (fullShell === undefined) return true;
+        return (yield* resolveThreadFenceIfConfigured(fullShell ?? threadShell)).fenced;
+      }),
+    );
+    if (threadFenced) {
+      if (!hasLivePublishedState(yield* Ref.get(publishedStateByThreadRef), threadId)) {
+        return;
+      }
+    } else {
+      yield* trackSubagentRequest(threadId, threadShell);
+    }
     if (
+      !threadFenced &&
       threadShell !== null &&
       !isListedThreadLineage(threadShell.lineage) &&
       !hasLivePublishedState(yield* Ref.get(publishedStateByThreadRef), threadId)
@@ -592,7 +623,7 @@ export const make = Effect.gen(function* () {
       return;
     }
     const thread =
-      threadShell === null || threadShell.archivedAt !== null
+      threadFenced || threadShell === null || threadShell.archivedAt !== null
         ? Option.none<AgentAwarenessThread>()
         : Option.some(threadShell);
     const project = Option.isSome(thread)

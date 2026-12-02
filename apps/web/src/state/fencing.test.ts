@@ -6,12 +6,14 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { primaryEnvironmentIdAtom } from "./primaryEnvironment";
 import { environmentSession } from "./session";
 import {
-  isKnownCloudBaseUrl,
+  isProjectFencedInSnapshot,
   isProviderPrivateInSnapshot,
   readBotProjectIdsByEnvironment,
+  resolveThreadFenceInSnapshot,
   setPrivateTextGenerationModelSelection,
   setProjectBot,
   setProjectFenced,
+  setProjectFencedDetailed,
 } from "./fencing";
 
 const primaryEnv = EnvironmentId.make("env-primary");
@@ -22,7 +24,7 @@ describe("web fencing state", () => {
     vi.restoreAllMocks();
   });
 
-  it("treats all providers as private by default except Anthropic, OpenAI, Google, OpenCode, Grok, and Cursor", () => {
+  it("requires explicit opt-in before treating any provider or text generator as private", () => {
     expect(isProviderPrivateInSnapshot(undefined, "codex_local", "Codex Local", "codex")).toBe(
       false,
     );
@@ -32,37 +34,10 @@ describe("web fencing state", () => {
     expect(
       isProviderPrivateInSnapshot(undefined, "antigravity", "Antigravity", "antigravity"),
     ).toBe(false);
-    expect(isProviderPrivateInSnapshot(undefined, "opencode", "OpenCode Go", "opencode")).toBe(
+    expect(isProviderPrivateInSnapshot(undefined, "maple_work", "Maple Work", "acpRegistry")).toBe(
       false,
     );
-    expect(isProviderPrivateInSnapshot(undefined, "grok", "Grok", "grok")).toBe(false);
-    expect(isProviderPrivateInSnapshot(undefined, "cursor", "Cursor", "cursor")).toBe(false);
-
-    expect(isProviderPrivateInSnapshot(undefined, "maple_work", "Maple Work", "acpRegistry")).toBe(
-      true,
-    );
-    expect(
-      isProviderPrivateInSnapshot(undefined, "hermes_beebot", "Beebot · Beelink", "acpRegistry"),
-    ).toBe(true);
-    expect(
-      isProviderPrivateInSnapshot(undefined, "fragment_fiknight", "FiKnight", "acpRegistry"),
-    ).toBe(true);
-    expect(isProviderPrivateInSnapshot(undefined, "applepi", "ApplePi", "pi")).toBe(true);
-    expect(isProviderPrivateInSnapshot(undefined, "pi", "Pi", "pi")).toBe(true);
-
-    // Text generators default to cloud for known cloud hosts and private for local/custom URLs.
-    expect(isKnownCloudBaseUrl("https://api.openai.com/v1")).toBe(true);
-    expect(isKnownCloudBaseUrl("https://openrouter.ai/api/v1")).toBe(true);
-    expect(isKnownCloudBaseUrl("http://localhost:11434/v1")).toBe(false);
-    expect(
-      isProviderPrivateInSnapshot(
-        undefined,
-        "gen-cloud",
-        "OpenAI",
-        null,
-        "https://api.openai.com/v1",
-      ),
-    ).toBe(false);
+    expect(isProviderPrivateInSnapshot(undefined, "applepi", "ApplePi", "pi")).toBe(false);
     expect(
       isProviderPrivateInSnapshot(
         undefined,
@@ -71,7 +46,33 @@ describe("web fencing state", () => {
         null,
         "http://127.0.0.1:11434/v1",
       ),
+    ).toBe(false);
+
+    const snapshot = {
+      state: {
+        privateProviderInstanceIds: ["maple_work", "gen-local"],
+        cloudProviderInstanceIds: [],
+        fencedProjectIds: [],
+        fencedThreadIds: [],
+        unfencedThreadIds: [],
+      },
+      defaultPrivateProviderInstanceIds: [],
+    };
+    expect(isProviderPrivateInSnapshot(snapshot, "maple_work", "Maple Work", "acpRegistry")).toBe(
+      true,
+    );
+    expect(
+      isProviderPrivateInSnapshot(
+        snapshot,
+        "gen-local",
+        "Ollama",
+        null,
+        "http://127.0.0.1:11434/v1",
+      ),
     ).toBe(true);
+    expect(isProviderPrivateInSnapshot(snapshot, "codex_local", "Codex Local", "codex")).toBe(
+      false,
+    );
   });
 
   it("uses the remote environment bearer and never sends the primary desktop bearer to a remote origin", async () => {
@@ -235,6 +236,54 @@ describe("web fencing state", () => {
     expect(snapshot?.state.privateTextGenerationModelSelection).toEqual({
       instanceId: "local-ollama",
       model: "qwen3-8b",
+    });
+  });
+
+  it("surfaces server error messages and environment labels on failed fence mutations and fails closed on corrupt snapshots", async () => {
+    const corruptSnapshot = {
+      state: {
+        privateProviderInstanceIds: ["maple_work"],
+        cloudProviderInstanceIds: [],
+        fencedProjectIds: [],
+        fencedThreadIds: [],
+        unfencedThreadIds: ["thread-1"],
+      },
+      defaultPrivateProviderInstanceIds: [],
+      corrupt: true,
+    };
+    expect(isProviderPrivateInSnapshot(corruptSnapshot, "maple_work")).toBe(false);
+    expect(isProjectFencedInSnapshot(corruptSnapshot, "proj-any")).toBe(true);
+    expect(
+      resolveThreadFenceInSnapshot(corruptSnapshot, { id: "thread-1", projectId: "proj-any" }),
+    ).toEqual({ fenced: true, reason: "corrupt" });
+
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          error: "fencing_state_corrupt",
+          message: "fencing.json is corrupt or unreadable.",
+        }),
+        { status: 409, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(appAtomRegistry, "get").mockImplementation((atom: unknown) =>
+      atom === environmentSession.preparedConnectionValueAtom(remoteEnv)
+        ? Option.some({
+            environmentId: remoteEnv,
+            label: "Remote VPS",
+            httpBaseUrl: "https://remote.example.test",
+            httpAuthorization: { _tag: "Bearer", token: "remote-env-token" },
+          })
+        : Option.none(),
+    );
+
+    const outcome = await setProjectFencedDetailed(remoteEnv, "proj-remote", true);
+    expect(outcome).toEqual({
+      ok: false,
+      environmentId: remoteEnv,
+      environmentLabel: "Remote VPS",
+      error: "fencing.json is corrupt or unreadable.",
     });
   });
 });

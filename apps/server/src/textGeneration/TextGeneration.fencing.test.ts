@@ -215,6 +215,9 @@ describe("TextGeneration central fencing", () => {
               models: [{ id: "qwen3-flash", name: "qwen3-flash" }],
             },
           },
+          fencingState: {
+            privateProviderInstanceIds: [PRIVATE_GENERATOR_ID],
+          },
         });
 
         const result = yield* Effect.gen(function* () {
@@ -257,6 +260,7 @@ describe("TextGeneration central fencing", () => {
           },
         },
         fencingState: {
+          privateProviderInstanceIds: [PRIVATE_PROVIDER_ID, PRIVATE_GENERATOR_ID],
           privateTextGenerationModelSelection: {
             instanceId: PRIVATE_GENERATOR_ID,
             model: "pinned-local",

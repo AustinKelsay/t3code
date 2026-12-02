@@ -16,6 +16,7 @@ import { resolveSpeechPostProcessingModelSelection } from "@t3tools/shared/serve
 import {
   FencingService,
   isFencingConfigured,
+  isFencingCorruptIfConfigured,
   isProjectFencedIfConfigured,
   RequirePrivateTextGeneration,
   resolveThreadFenceIfConfigured,
@@ -37,6 +38,12 @@ export const isSpeechContextFenced = Effect.fn("speech.isSpeechContextFenced")(f
 }) {
   if (input.fenced === true) return true;
   if (!(yield* isFencingConfigured)) return false;
+  if (yield* isFencingCorruptIfConfigured) return true;
+  if (input.fenced === undefined && input.projectId === undefined && input.threadId === undefined) {
+    // Fail closed when fencing is configured and the caller omitted all fencing context
+    // (for example, an unedited mobile client that cannot identify whether a thread is fenced).
+    return true;
+  }
   if (input.projectId !== undefined && (yield* isProjectFencedIfConfigured(input.projectId))) {
     return true;
   }

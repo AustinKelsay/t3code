@@ -57,6 +57,7 @@ import {
   isProviderPrivateInSnapshot,
   readFencingSnapshot,
   resolveThreadFenceInSnapshot,
+  setThreadFencedDetailed,
   useFencingSnapshot,
 } from "../state/fencing";
 import { readLocalApi } from "../localApi";
@@ -3302,22 +3303,29 @@ export default function ChatView(props: ChatViewProps) {
           targetEntry?.driver,
         );
         if (fence.fenced && !targetIsPrivate && instanceId !== currentInstanceId) {
+          const providerLabel = targetEntry?.displayName ?? instanceId;
+          const promptText = gt(
+            "This thread is fenced. Unfence it and switch to {provider}? Unfencing allows future turns on this thread to use non-private cloud providers.",
+            { provider: providerLabel },
+          );
           const api = readLocalApi();
-          if (api) {
-            void api.dialogs
-              .confirm(
-                gt(
-                  "This thread is fenced. Switch to {provider} anyway? Switching will send future turns to a non-private provider while keeping this thread hidden from other cloud agents until you unfence it.",
-                  { provider: targetEntry?.displayName ?? instanceId },
-                ),
-              )
-              .then((confirmed: boolean) => {
-                if (confirmed) {
-                  onProviderModelSelectStable(instanceId, model, options);
-                }
+          const confirmSwitch = api
+            ? api.dialogs.confirm(promptText)
+            : Promise.resolve(typeof window !== "undefined" ? window.confirm(promptText) : false);
+          void confirmSwitch.then(async (confirmed: boolean) => {
+            if (!confirmed) return;
+            const unfenced = await setThreadFencedDetailed(environmentId, activeThread.id, false);
+            if (!unfenced.ok) {
+              toastManager.add({
+                type: "error",
+                title: gt("Couldn't unfence thread"),
+                description: unfenced.error,
               });
-            return;
-          }
+              return;
+            }
+            onProviderModelSelectStable(instanceId, model, options);
+          });
+          return;
         }
       }
       onProviderModelSelectStable(instanceId, model, options);

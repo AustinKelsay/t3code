@@ -59,7 +59,9 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import {
+  FencingService,
   isFencingConfigured,
+  isIsolatedCloudDelegateWorkspace,
   isProjectFencedIfConfigured,
   isProviderPrivateIfConfigured,
   RequirePrivateTextGeneration,
@@ -342,6 +344,15 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const makeFencing = Option.getOrUndefined(yield* Effect.serviceOption(FencingService));
+  const withMakeFencing = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.serviceOption(FencingService).pipe(
+      Effect.flatMap((callTimeFencing) =>
+        Option.isSome(callTimeFencing) || makeFencing === undefined
+          ? effect
+          : effect.pipe(Effect.provideService(FencingService, makeFencing)),
+      ),
+    );
   // A project-folder launch that names no branch records the folder's checkout, as the composer does.
   const launchBranch = (strategy: ThreadLaunchWorkspaceStrategy, workspaceRoot: string) =>
     strategy.type === "root" && strategy.branch === undefined
@@ -708,10 +719,15 @@ const make = Effect.gen(function* () {
                   yield* providerRegistry.getProviders,
                   input.projectId,
                 );
-          const requirePrivate =
-            (yield* isFencingConfigured) &&
-            ((yield* isProjectFencedIfConfigured(input.projectId)) ||
-              (yield* isProviderPrivateIfConfigured(input.modelSelection.instanceId)));
+          const requirePrivate = yield* withMakeFencing(
+            Effect.gen(function* () {
+              return (
+                (yield* isFencingConfigured) &&
+                ((yield* isProjectFencedIfConfigured(input.projectId)) ||
+                  (yield* isProviderPrivateIfConfigured(input.modelSelection.instanceId)))
+              );
+            }),
+          );
           const generateBranch = textGeneration.generateBranchName({
             naming: {
               mode: settings.branchNamingMode,
@@ -1156,8 +1172,12 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(mapError(input, "update-thread", threadId)));
       }
       yield* setupTracker.stageStatus(threadId, "setup-script", "running");
+      // The saved setup script is the project's code too. Never run it in an isolated
+      // cloud delegate workspace created for a fenced-to-cloud crossing.
       const setup =
-        worktreePath === null || (yield* projectCommandsNow) !== "permitted"
+        worktreePath === null ||
+        isIsolatedCloudDelegateWorkspace(worktreePath) ||
+        (yield* projectCommandsNow) !== "permitted"
           ? ({ status: "no-script" } as const)
           : yield* setupScripts
               .runForThread({
@@ -1537,6 +1557,29 @@ const make = Effect.gen(function* () {
         commandId: input.commandId,
         instanceId: input.modelSelection.instanceId,
       });
+      if (
+        Option.isNone(launchReceipt) &&
+        !(
+          input.workspaceStrategy.type === "existing_worktree" &&
+          isIsolatedCloudDelegateWorkspace(input.workspaceStrategy.worktreePath)
+        )
+      ) {
+        yield* withMakeFencing(
+          Effect.gen(function* () {
+            if (
+              (yield* isFencingConfigured) &&
+              !(yield* isProviderPrivateIfConfigured(input.modelSelection.instanceId)) &&
+              (yield* isProjectFencedIfConfigured(input.projectId))
+            ) {
+              return yield* new ThreadManagement.ThreadManagementProviderInstanceDisabledError({
+                projectId: input.projectId,
+                instanceId: input.modelSelection.instanceId,
+                detail: `This project is fenced and cannot use non-private provider "${input.modelSelection.instanceId}". Choose a private provider or unfence the project first.`,
+              });
+            }
+          }),
+        );
+      }
       return yield* Effect.gen(function* () {
         // Recover ids from accepted launch receipts before allocating; retries have no client id and new ids collide with receipts.
         const reusableLaunchReceipt =

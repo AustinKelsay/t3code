@@ -47,7 +47,7 @@ import { usePrimaryEnvironmentId } from "../state/environments";
 import {
   readFencingSnapshot,
   resolveThreadFenceInSnapshot,
-  setThreadFenced,
+  setThreadFencedDetailed,
 } from "../state/fencing";
 import { moveProjectToBots, readProjectIsBot } from "../state/botProjects";
 import { readLocalApi } from "../localApi";
@@ -268,11 +268,33 @@ export function useThreadActionMenu(input: {
           return;
         }
         case "fence":
-          await setThreadFenced(threadRef.environmentId, threadRef.threadId, true);
+        case "unfence": {
+          const nextFenced = action === "fence";
+          const applyThreadFence = async () => {
+            const outcome = await setThreadFencedDetailed(
+              threadRef.environmentId,
+              threadRef.threadId,
+              nextFenced,
+            );
+            if (!outcome.ok) {
+              toastManager.add({
+                type: "error",
+                title: nextFenced
+                  ? m(msg("Failed to fence thread"))
+                  : m(msg("Failed to unfence thread")),
+                description: `${outcome.environmentLabel}: ${outcome.error}`,
+                actionProps: {
+                  children: m(msg("Retry")),
+                  onClick: () => {
+                    void applyThreadFence();
+                  },
+                },
+              });
+            }
+          };
+          await applyThreadFence();
           return;
-        case "unfence":
-          await setThreadFenced(threadRef.environmentId, threadRef.threadId, false);
-          return;
+        }
         case "move-to-bots":
         case "move-to-threads":
           await moveProjectToBots(thread, action === "move-to-bots");

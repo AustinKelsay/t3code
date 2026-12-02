@@ -422,3 +422,64 @@ effectIt.scoped("blocks cloud voice transcription when the request is fenced", (
     expect(cloudTranscribe).not.toHaveBeenCalled();
   }),
 );
+
+effectIt.scoped(
+  "blocks cloud voice transcription when fencing is configured and the request omits fencing context",
+  () =>
+    Effect.gen(function* () {
+      const cloudTranscribe = vi.fn(() => Effect.succeed("should not run"));
+      const fencingLayer = FencingService.FencingService.layerTest({});
+      const cloudLayer = Layer.mock(CloudSpeech.CloudSpeech)({
+        transcribe: cloudTranscribe as never,
+      });
+      const { handler, dispose } = HttpRouter.toWebHandler(
+        HttpApiBuilder.layer(HttpApi.make("environment").add(EnvironmentVoiceHttpApi)).pipe(
+          Layer.provide(speechHttpApiLayer),
+          Layer.provide(principal(AuthOrchestrationOperateScope)),
+          Layer.provide(Layer.mock(SpeechService.SpeechService)({})),
+          Layer.provide(cloudLayer),
+          Layer.provide(fencingLayer),
+          Layer.provide(NodeServices.layer),
+          Layer.provide(HttpServer.layerServices),
+        ),
+        { disableLogger: true },
+      );
+      yield* Effect.addFinalizer(() => Effect.promise(dispose));
+      const context = yield* Layer.build(
+        Layer.mergeAll(fencingLayer, cloudLayer, NodeServices.layer),
+      );
+      const body = encodeSpeechPcmRequest(
+        new Uint8Array(3200),
+        DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+      );
+      const blocked = yield* Effect.promise(() =>
+        handler(
+          new Request("http://localhost/api/voice/cloud/openai/transcribe", {
+            method: "POST",
+            headers: { "content-type": "application/octet-stream" },
+            body,
+          }),
+          context,
+        ),
+      );
+      expect(blocked.status).toBe(400);
+      expect(cloudTranscribe).not.toHaveBeenCalled();
+
+      const explicitUnfencedBody = encodeSpeechPcmRequest(new Uint8Array(3200), {
+        ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+        fenced: false,
+      });
+      const allowed = yield* Effect.promise(() =>
+        handler(
+          new Request("http://localhost/api/voice/cloud/openai/transcribe", {
+            method: "POST",
+            headers: { "content-type": "application/octet-stream" },
+            body: explicitUnfencedBody,
+          }),
+          context,
+        ),
+      );
+      expect(allowed.status).toBe(200);
+      expect(cloudTranscribe).toHaveBeenCalledTimes(1);
+    }),
+);

@@ -135,3 +135,47 @@ it.effect(
       assert.equal(result.text, "open P3 Code now");
     }),
 );
+
+it.effect(
+  "contextless voice cleanup fails closed to private generation when fencing is configured",
+  () =>
+    Effect.gen(function* () {
+      const sawRequirePrivate = yield* Ref.make(false);
+      const layer = SpeechPostProcessing.layer.pipe(
+        Layer.provide(
+          Layer.succeed(TextGeneration.TextGeneration, {
+            generateTranscriptionPostProcessing: () =>
+              Effect.gen(function* () {
+                const requirePrivate = yield* FencingService.RequirePrivateTextGeneration;
+                yield* Ref.set(sawRequirePrivate, requirePrivate);
+                return yield* new TextGenerationError({
+                  operation: "generateTranscriptionPostProcessing",
+                  detail: TextGeneration.FENCED_TEXT_GENERATION_UNAVAILABLE_DETAIL,
+                });
+              }),
+          } as unknown as TextGeneration.TextGeneration["Service"]),
+        ),
+        Layer.provide(
+          Layer.succeed(ProviderRegistry.ProviderRegistry, {
+            getProviders: Effect.succeed([]),
+          } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
+        ),
+        Layer.provide(ServerSettings.layerTest({})),
+        Layer.provide(FencingService.FencingService.layerTest({})),
+        Layer.provide(NodeServices.layer),
+      );
+      const result = yield* Effect.gen(function* () {
+        const postProcessing = yield* SpeechPostProcessing.SpeechPostProcessing;
+        return yield* postProcessing.process({
+          options: {
+            speechCustomWords: [],
+            speechPostProcessingPrompt: { mode: "default", customInstructions: "" },
+          },
+          transcript: "hello world",
+          draft: { text: "", selection: { start: 0, end: 0 } },
+        });
+      }).pipe(Effect.provide(layer));
+      assert.equal(yield* Ref.get(sawRequirePrivate), true);
+      assert.equal(result.text, "hello world");
+    }),
+);

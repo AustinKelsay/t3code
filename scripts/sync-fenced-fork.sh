@@ -155,6 +155,8 @@ if [[ "$SKIP_BUILD" -eq 0 ]]; then
     apps/server/src/mcp/McpHttpServer.test.ts \
     apps/server/src/mcp/toolkits/project/handlers.test.ts \
     apps/server/src/mcp/toolkits/environment/handlers.test.ts \
+    apps/server/src/relay/AgentAwarenessRelay.test.ts \
+    apps/server/src/orchestration-v2/ThreadManagementService.test.ts \
     apps/server/src/provider/AgentContextBudget.test.ts
 
   echo "==> Building desktop, server, and web bundles..."

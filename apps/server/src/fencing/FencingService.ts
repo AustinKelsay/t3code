@@ -1,3 +1,7 @@
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import {
   ModelSelection,
   OrchestratorMcpFailure,
@@ -104,93 +108,16 @@ export interface ThreadFenceResolution {
 export interface FencingSnapshot {
   readonly state: FencingState;
   readonly defaultPrivateProviderInstanceIds: ReadonlyArray<string>;
+  readonly corrupt: boolean;
 }
 
-/** Hosted cloud providers excluded from default fencing (Anthropic, OpenAI, Google, OpenCode, Grok, Cursor). */
-const KNOWN_CLOUD_DRIVERS: ReadonlySet<string> = new Set([
-  "codex",
-  "claudeAgent",
-  "antigravity",
-  "opencode",
-  "grok",
-  "cursor",
-]);
-
-/** Fallback instance-ID match for those cloud providers when driver metadata is unavailable. */
-const KNOWN_CLOUD_INSTANCE_PATTERN =
-  /^(?:codex|claudeagent|antigravity|opencode|grok|cursor)(?:$|[_\-.:])/i;
-
-/** Known cloud API host suffixes for standalone text generators (default non-private). */
-const KNOWN_CLOUD_TEXT_GENERATOR_HOST_SUFFIXES: ReadonlyArray<string> = [
-  "openai.com",
-  "anthropic.com",
-  "openrouter.ai",
-  "groq.com",
-  "googleapis.com",
-  "x.ai",
-  "mistral.ai",
-  "together.xyz",
-  "fireworks.ai",
-  "deepseek.com",
-  "perplexity.ai",
-  "cohere.com",
-  "cohere.ai",
-  "cerebras.ai",
-  "sambanova.ai",
-  "moonshot.cn",
-  "moonshot.ai",
-  "minimax.chat",
-  "minimaxi.com",
-  "z.ai",
-  "bigmodel.cn",
-  "aliyuncs.com",
-  "openai.azure.com",
-  "inference.ai.azure.com",
-  "models.github.ai",
-  "githubcopilot.com",
-  "amazonaws.com",
-  "baseten.co",
-  "replicate.com",
-  "novita.ai",
-  "hyperbolic.xyz",
-  "deepinfra.com",
-  "siliconflow.cn",
-  "chutes.ai",
-];
-
-function isKnownCloudBaseUrl(baseUrl: string): boolean {
-  try {
-    const hostname = new URL(baseUrl).hostname.toLowerCase();
-    return KNOWN_CLOUD_TEXT_GENERATOR_HOST_SUFFIXES.some(
-      (suffix) => hostname === suffix || hostname.endsWith(`.${suffix}`),
-    );
-  } catch {
-    return false;
-  }
-}
-
-/** Every provider except the explicit cloud providers/hosts defaults to private (fenced). */
-function isDefaultPrivateProvider(hint: ProviderPrivacyHint): boolean {
-  if (hint.driver && KNOWN_CLOUD_DRIVERS.has(hint.driver)) {
-    return false;
-  }
-  if (hint.baseUrl) {
-    return !isKnownCloudBaseUrl(hint.baseUrl);
-  }
-  if (KNOWN_CLOUD_INSTANCE_PATTERN.test(hint.instanceId)) {
-    return false;
-  }
-  return true;
-}
-
-function isProviderPrivateInState(
-  state: FencingState,
-  providerInstanceId: string,
-  hint?: ProviderPrivacyHint,
-): boolean {
-  if (state.privateProviderInstanceIds.includes(providerInstanceId)) return true;
+/**
+ * Providers never start as private by default; the user must explicitly mark
+ * each trusted provider or text generator as private in Settings.
+ */
+function isProviderPrivateInState(state: FencingState, providerInstanceId: string): boolean {
   if (state.cloudProviderInstanceIds.includes(providerInstanceId)) return false;
-  return isDefaultPrivateProvider(hint ?? { instanceId: providerInstanceId });
+  return state.privateProviderInstanceIds.includes(providerInstanceId);
 }
 
 function resolveThreadFenceInState(
@@ -218,7 +145,7 @@ function resolveThreadFenceInState(
     providerIds.add(historicalId);
   }
   for (const providerId of providerIds) {
-    if (isProviderPrivateInState(state, providerId, providerHints?.get(providerId))) {
+    if (isProviderPrivateInState(state, providerId)) {
       return { fenced: true, reason: "provider" };
     }
   }
@@ -235,11 +162,7 @@ function isCallerPrivateInState(
     return false;
   }
   if (scope.thread !== undefined) {
-    return isProviderPrivateInState(
-      state,
-      scope.thread.providerInstanceId,
-      providerHints?.get(scope.thread.providerInstanceId),
-    );
+    return isProviderPrivateInState(state, scope.thread.providerInstanceId);
   }
   if (scope.client !== undefined) {
     return scope.client.linked === true && scope.client.callerPrivate === true;
@@ -363,6 +286,8 @@ export class FencingService extends Context.Service<
     readonly setPrivateTextGenerationModelSelection: (
       selection: ModelSelection | null,
     ) => Effect.Effect<FencingSnapshot, FencingPersistenceError>;
+    readonly recoverCorruptState: Effect.Effect<FencingSnapshot, FencingPersistenceError>;
+    readonly isCorrupt: Effect.Effect<boolean>;
     readonly getPrivateTextGenerationModelSelection: Effect.Effect<ModelSelection | null>;
     readonly isProviderPrivate: (providerInstanceId: string) => Effect.Effect<boolean>;
     readonly isCallerPrivate: (
@@ -445,30 +370,56 @@ function buildService(input: {
   readonly corruptRef: Ref.Ref<boolean>;
   readonly writeLock: Semaphore.Semaphore;
   readonly persist: (state: FencingState) => Effect.Effect<void, FencingPersistenceError>;
+  readonly backupCorruptFile?: () => Effect.Effect<void, FencingPersistenceError>;
   readonly getProviderHints: Effect.Effect<ReadonlyMap<string, ProviderPrivacyHint>>;
 }): FencingService["Service"] {
   const snapshotFor = (state: FencingState): Effect.Effect<FencingSnapshot> =>
-    input.getProviderHints.pipe(
-      Effect.map((hints) => ({
+    Ref.get(input.corruptRef).pipe(
+      Effect.map((corrupt) => ({
         state,
-        defaultPrivateProviderInstanceIds: [...hints.values()]
-          .filter(isDefaultPrivateProvider)
-          .map((hint) => hint.instanceId),
+        defaultPrivateProviderInstanceIds: [],
+        corrupt,
       })),
     );
+
+  const corruptStateError = () =>
+    new FencingPersistenceError({
+      operation: "read",
+      filePath: FENCING_FILE_NAME,
+      cause:
+        "fencing.json is corrupt or unreadable. Repair it on disk or run an explicit recovery reset before modifying fencing rules.",
+    });
 
   const mutate = (fn: (state: FencingState) => FencingState) =>
     input.writeLock.withPermits(1)(
       Effect.gen(function* () {
+        // Never allow an ordinary setting change to silently overwrite a corrupt fencing.json
+        // with an empty state and lift fail-closed protection.
+        if (yield* Ref.get(input.corruptRef)) {
+          return yield* corruptStateError();
+        }
         const current = yield* Ref.get(input.stateRef);
         const next = fn(current);
         // Persist BEFORE committing to memory so a failed save never claims to be active.
         yield* input.persist(next);
         yield* Ref.set(input.stateRef, next);
-        yield* Ref.set(input.corruptRef, false);
         return yield* snapshotFor(next);
       }),
     );
+
+  const recoverCorruptState = input.writeLock.withPermits(1)(
+    Effect.gen(function* () {
+      if (yield* Ref.get(input.corruptRef)) {
+        if (input.backupCorruptFile !== undefined) {
+          yield* input.backupCorruptFile();
+        }
+        yield* input.persist(EMPTY_FENCING_STATE);
+        yield* Ref.set(input.stateRef, EMPTY_FENCING_STATE);
+        yield* Ref.set(input.corruptRef, false);
+      }
+      return yield* snapshotFor(yield* Ref.get(input.stateRef));
+    }),
+  );
 
   const canAccessThread = Effect.fn("FencingService.canAccessThread")(function* (
     scope: Pick<McpInvocationScope, "thread" | "client">,
@@ -501,36 +452,12 @@ function buildService(input: {
       mutate((state) => applySetProjectFenced(state, projectId, fenced)),
     setThreadFenced: (threadId, fenced) =>
       mutate((state) => applySetThreadFenced(state, threadId, fenced)),
-    // A write replaces an unreadable file and lifts its fail-closed state; only a privacy change may.
-    setProjectBot: (projectId, bot) =>
-      Ref.get(input.corruptRef).pipe(
-        Effect.flatMap((corrupt) =>
-          corrupt
-            ? Effect.fail(
-                new FencingPersistenceError({
-                  operation: "read",
-                  filePath: FENCING_FILE_NAME,
-                  cause: "The fencing file could not be read.",
-                }),
-              )
-            : mutate((state) => applySetProjectBot(state, projectId, bot)),
-        ),
-      ),
+    setProjectBot: (projectId, bot) => mutate((state) => applySetProjectBot(state, projectId, bot)),
     resetThreadFence: (threadId) => mutate((state) => applyResetThreadFence(state, threadId)),
     setPrivateTextGenerationModelSelection: (selection) =>
-      Ref.get(input.corruptRef).pipe(
-        Effect.flatMap((corrupt) =>
-          corrupt
-            ? Effect.fail(
-                new FencingPersistenceError({
-                  operation: "read",
-                  filePath: FENCING_FILE_NAME,
-                  cause: "The fencing file could not be read.",
-                }),
-              )
-            : mutate((state) => applySetPrivateTextGenerationModelSelection(state, selection)),
-        ),
-      ),
+      mutate((state) => applySetPrivateTextGenerationModelSelection(state, selection)),
+    recoverCorruptState,
+    isCorrupt: Ref.get(input.corruptRef),
     getPrivateTextGenerationModelSelection: Effect.all([
       Ref.get(input.stateRef),
       Ref.get(input.corruptRef),
@@ -540,11 +467,9 @@ function buildService(input: {
       ),
     ),
     isProviderPrivate: (providerInstanceId) =>
-      Effect.all([Ref.get(input.stateRef), Ref.get(input.corruptRef), input.getProviderHints]).pipe(
-        Effect.map(([state, corrupt, hints]) =>
-          corrupt
-            ? false
-            : isProviderPrivateInState(state, providerInstanceId, hints.get(providerInstanceId)),
+      Effect.all([Ref.get(input.stateRef), Ref.get(input.corruptRef)]).pipe(
+        Effect.map(([state, corrupt]) =>
+          corrupt ? false : isProviderPrivateInState(state, providerInstanceId),
         ),
       ),
     isCallerPrivate: (scope) =>
@@ -669,6 +594,22 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  const backupCorruptFile = Effect.fn("FencingService.backupCorruptFile")(function* () {
+    const exists = yield* fs.exists(filePath).pipe(Effect.orElseSucceed(() => false));
+    if (!exists) return;
+    const backupPath = `${filePath}.corrupt.${Date.now()}`;
+    yield* fs.copyFile(filePath, backupPath).pipe(
+      Effect.mapError(
+        (cause) =>
+          new FencingPersistenceError({
+            operation: "write",
+            filePath: backupPath,
+            cause,
+          }),
+      ),
+    );
+  });
+
   const registry = Option.getOrUndefined(
     yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry),
   );
@@ -682,6 +623,7 @@ const make = Effect.gen(function* () {
     corruptRef,
     writeLock,
     persist,
+    backupCorruptFile,
     getProviderHints,
   });
 });
@@ -690,6 +632,15 @@ export const layer = Layer.effect(FencingService, make);
 
 export const isFencingConfigured = Effect.serviceOption(FencingService).pipe(
   Effect.map(Option.isSome),
+);
+
+export const isFencingCorruptIfConfigured = Effect.serviceOption(FencingService).pipe(
+  Effect.flatMap(
+    Option.match({
+      onNone: () => Effect.succeed(false),
+      onSome: (fencing) => fencing.isCorrupt,
+    }),
+  ),
 );
 
 export const assertCanAccessThreadIfConfigured = (
@@ -815,5 +766,47 @@ export const assertCanTransferRawHistoryToProviderIfConfigured = Effect.fn(
   return yield* new OrchestratorMcpFailure({
     code: "capability_denied",
     message: fencedRawHistoryCloudMessage(input.targetProviderInstanceId),
+  });
+});
+
+const ISOLATED_CLOUD_DELEGATE_DIR_PREFIX = "p3-fenced-cloud-delegate-";
+
+function isolatedTempRoots(): ReadonlyArray<string> {
+  const raw = NodePath.resolve(NodeOS.tmpdir());
+  try {
+    const real = NodeFS.realpathSync(raw);
+    return real === raw ? [raw] : [raw, real];
+  } catch {
+    return [raw];
+  }
+}
+
+/**
+ * Returns true only for an isolated empty directory directly inside the OS temp
+ * directory created for an authorized fenced -> cloud delegation.
+ */
+export function isIsolatedCloudDelegateWorkspace(worktreePath: string | null | undefined): boolean {
+  if (!worktreePath) return false;
+  const resolved = NodePath.resolve(worktreePath);
+  const base = NodePath.basename(resolved);
+  if (!base.startsWith(ISOLATED_CLOUD_DELEGATE_DIR_PREFIX)) return false;
+  const dir = NodePath.dirname(resolved);
+  return isolatedTempRoots().includes(dir);
+}
+
+/**
+ * Creates a fresh, empty workspace directory outside the fenced project so an
+ * authorized cloud delegate can only see material explicitly scrubbed into its brief.
+ */
+export const createIsolatedCloudDelegateWorkspace = Effect.fn(
+  "FencingService.createIsolatedCloudDelegateWorkspace",
+)(function* () {
+  return yield* Effect.tryPromise({
+    try: () => NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), ISOLATED_CLOUD_DELEGATE_DIR_PREFIX)),
+    catch: (cause) =>
+      new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message: `Failed to create isolated workspace for cloud delegation: ${cause instanceof Error ? cause.message : String(cause)}`,
+      }),
   });
 });

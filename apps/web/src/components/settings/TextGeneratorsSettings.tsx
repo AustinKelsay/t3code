@@ -18,7 +18,7 @@ import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
 import { useEnvironmentSettings, useUpdateEnvironmentSettings } from "../../hooks/useSettings";
 import {
   isProviderPrivateInSnapshot,
-  setProviderPrivate,
+  setProviderPrivateDetailed,
   useFencingSnapshot,
 } from "../../state/fencing";
 import {
@@ -127,6 +127,21 @@ export function TextGeneratorsSettings({
             null,
             config.baseUrl,
           );
+          const togglePrivate = (nextPrivate: boolean) => {
+            void setProviderPrivateDetailed(environmentId, id, nextPrivate).then((outcome) => {
+              if (!outcome.ok) {
+                toastManager.add({
+                  type: "error",
+                  title: gt("Failed to update text generator privacy"),
+                  description: `${outcome.environmentLabel}: ${outcome.error}`,
+                  actionProps: {
+                    children: gt("Retry"),
+                    onClick: () => togglePrivate(nextPrivate),
+                  },
+                });
+              }
+            });
+          };
           return (
             <SettingsRow
               key={id}
@@ -154,7 +169,7 @@ export function TextGeneratorsSettings({
                     <Button
                       size="xs"
                       variant={isPrivate ? "secondary" : "outline"}
-                      onClick={() => void setProviderPrivate(environmentId, id, !isPrivate)}
+                      onClick={() => togglePrivate(!isPrivate)}
                       aria-label={gt("Toggle private fencing for {name}", { name })}
                     >
                       {isPrivate ? gt("Private") : gt("Cloud")}
@@ -172,9 +187,7 @@ export function TextGeneratorsSettings({
                         <MoreVertical />
                       </MenuTrigger>
                       <MenuPopup align="end">
-                        <MenuItem
-                          onClick={() => void setProviderPrivate(environmentId, id, !isPrivate)}
-                        >
+                        <MenuItem onClick={() => togglePrivate(!isPrivate)}>
                           {isPrivate ? (
                             <T>Mark as cloud (unfenced)</T>
                           ) : (

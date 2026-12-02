@@ -95,68 +95,73 @@ describe("FencingService", () => {
           .pipe(Effect.flip);
         assert.equal(denied.code, "capability_denied");
         assert.equal(denied.message, FencingService.FENCED_THREAD_ERROR_MESSAGE);
-      }).pipe(Effect.provide(FencingService.FencingService.layerTest())),
-  );
-
-  it.effect(
-    "treats all providers as private by default except Anthropic, OpenAI, Google, OpenCode, Grok, and Cursor",
-    () =>
-      Effect.gen(function* () {
-        const fencing = yield* FencingService.FencingService;
-        const mapleThread = {
-          id: ThreadId.make("thread-maple"),
-          projectId: openProjectId,
-          providerInstanceId: mapleProvider,
-        };
-        const codexLocalCaller = threadScope("thread-codex-local", codexLocalProvider);
-
-        // Cloud providers (non-private by default)
-        assert.equal(yield* fencing.isProviderPrivate(codexLocalProvider), false);
-        assert.equal(
-          yield* fencing.isProviderPrivate(ProviderInstanceId.make("claudeAgent_2")),
-          false,
-        );
-        assert.equal(
-          yield* fencing.isProviderPrivate(ProviderInstanceId.make("antigravity")),
-          false,
-        );
-        assert.equal(yield* fencing.isProviderPrivate(ProviderInstanceId.make("opencode")), false);
-        assert.equal(yield* fencing.isProviderPrivate(ProviderInstanceId.make("grok")), false);
-        assert.equal(yield* fencing.isProviderPrivate(ProviderInstanceId.make("cursor")), false);
-        assert.equal(yield* fencing.canAccessThread(codexLocalCaller, mapleThread), false);
-
-        // All other hooked-up providers default to private (fenced)
-        assert.equal(
-          yield* fencing.isProviderPrivate(ProviderInstanceId.make("hermes_beebot")),
-          true,
-        );
-        assert.equal(
-          yield* fencing.isProviderPrivate(ProviderInstanceId.make("fragment_fiknight")),
-          true,
-        );
-        assert.equal(yield* fencing.isProviderPrivate(ProviderInstanceId.make("applepi")), true);
-        assert.equal(yield* fencing.isProviderPrivate(ProviderInstanceId.make("pi")), true);
       }).pipe(
         Effect.provide(
-          FencingService.FencingService.layerTest({}, [
-            { instanceId: codexLocalProvider, displayName: "Codex Local", driver: "codex" },
-            { instanceId: "claudeAgent_2", displayName: "plus", driver: "claudeAgent" },
-            { instanceId: "antigravity", displayName: "Antigravity", driver: "antigravity" },
-            { instanceId: "opencode", displayName: "OpenCode Go", driver: "opencode" },
-            { instanceId: "grok", displayName: "Grok", driver: "grok" },
-            { instanceId: "cursor", displayName: "Cursor", driver: "cursor" },
-            { instanceId: mapleProvider, displayName: "Maple Work", driver: "acpRegistry" },
-            { instanceId: "hermes_beebot", displayName: "Beebot · Beelink", driver: "acpRegistry" },
-            {
-              instanceId: "fragment_fiknight",
-              displayName: "FiKnight · Fragment",
-              driver: "acpRegistry",
-            },
-            { instanceId: "applepi", displayName: "ApplePi", driver: "pi" },
-            { instanceId: "pi", displayName: "Pi", driver: "pi" },
-          ]),
+          FencingService.FencingService.layerTest({
+            privateProviderInstanceIds: [mapleProvider, finiteProvider],
+          }),
         ),
       ),
+  );
+
+  it.effect("treats all providers as non-private until explicitly marked private", () =>
+    Effect.gen(function* () {
+      const fencing = yield* FencingService.FencingService;
+      const mapleThread = {
+        id: ThreadId.make("thread-maple"),
+        projectId: openProjectId,
+        providerInstanceId: mapleProvider,
+      };
+      const codexLocalCaller = threadScope("thread-codex-local", codexLocalProvider);
+
+      // Nothing defaults to private — cloud, custom, and local providers all start non-private.
+      assert.equal(yield* fencing.isProviderPrivate(codexLocalProvider), false);
+      assert.equal(
+        yield* fencing.isProviderPrivate(ProviderInstanceId.make("claudeAgent_2")),
+        false,
+      );
+      assert.equal(yield* fencing.isProviderPrivate(ProviderInstanceId.make("antigravity")), false);
+      assert.equal(yield* fencing.isProviderPrivate(ProviderInstanceId.make("opencode")), false);
+      assert.equal(yield* fencing.isProviderPrivate(ProviderInstanceId.make("grok")), false);
+      assert.equal(yield* fencing.isProviderPrivate(ProviderInstanceId.make("cursor")), false);
+      assert.equal(yield* fencing.isProviderPrivate(mapleProvider), false);
+      assert.equal(
+        yield* fencing.isProviderPrivate(ProviderInstanceId.make("hermes_beebot")),
+        false,
+      );
+      assert.equal(
+        yield* fencing.isProviderPrivate(ProviderInstanceId.make("fragment_fiknight")),
+        false,
+      );
+      assert.equal(yield* fencing.isProviderPrivate(ProviderInstanceId.make("applepi")), false);
+      assert.equal(yield* fencing.isProviderPrivate(ProviderInstanceId.make("pi")), false);
+      assert.deepEqual((yield* fencing.getSnapshot).defaultPrivateProviderInstanceIds, []);
+
+      // Once explicitly opted in, the provider is private and fences its threads.
+      yield* fencing.setProviderPrivate(mapleProvider, true);
+      assert.equal(yield* fencing.isProviderPrivate(mapleProvider), true);
+      assert.equal(yield* fencing.canAccessThread(codexLocalCaller, mapleThread), false);
+    }).pipe(
+      Effect.provide(
+        FencingService.FencingService.layerTest({}, [
+          { instanceId: codexLocalProvider, displayName: "Codex Local", driver: "codex" },
+          { instanceId: "claudeAgent_2", displayName: "plus", driver: "claudeAgent" },
+          { instanceId: "antigravity", displayName: "Antigravity", driver: "antigravity" },
+          { instanceId: "opencode", displayName: "OpenCode Go", driver: "opencode" },
+          { instanceId: "grok", displayName: "Grok", driver: "grok" },
+          { instanceId: "cursor", displayName: "Cursor", driver: "cursor" },
+          { instanceId: mapleProvider, displayName: "Maple Work", driver: "acpRegistry" },
+          { instanceId: "hermes_beebot", displayName: "Beebot · Beelink", driver: "acpRegistry" },
+          {
+            instanceId: "fragment_fiknight",
+            displayName: "FiKnight · Fragment",
+            driver: "acpRegistry",
+          },
+          { instanceId: "applepi", displayName: "ApplePi", driver: "pi" },
+          { instanceId: "pi", displayName: "Pi", driver: "pi" },
+        ]),
+      ),
+    ),
   );
 
   it.effect(
@@ -186,7 +191,13 @@ describe("FencingService", () => {
 
         yield* fencing.resetThreadFence(switchedThread.id);
         assert.equal(yield* fencing.canAccessThread(otherCloudCaller, switchedThread), false);
-      }).pipe(Effect.provide(FencingService.FencingService.layerTest())),
+      }).pipe(
+        Effect.provide(
+          FencingService.FencingService.layerTest({
+            privateProviderInstanceIds: [mapleProvider],
+          }),
+        ),
+      ),
   );
 
   it.effect(
@@ -234,7 +245,13 @@ describe("FencingService", () => {
       assert.equal(yield* fencing.canAccessThread(linkedScope(false), fencedThread), false);
       assert.equal(yield* fencing.canAccessThread(linkedScope(true), fencedThread), true);
       assert.equal(yield* fencing.canAccessThread(oauthScope(), fencedThread), false);
-    }).pipe(Effect.provide(FencingService.FencingService.layerTest())),
+    }).pipe(
+      Effect.provide(
+        FencingService.FencingService.layerTest({
+          privateProviderInstanceIds: [mapleProvider],
+        }),
+      ),
+    ),
   );
 
   it.effect("rejects mutations without updating memory when persistence fails", () =>
@@ -366,35 +383,36 @@ describe("FencingService", () => {
     }).pipe(Effect.provide(FencingService.FencingService.layerTest({}, [], { corrupt: true }))),
   );
 
-  it.effect(
-    "defaults text generators to private for local/custom URLs and cloud for known cloud hosts",
-    () =>
-      Effect.gen(function* () {
-        const fencing = yield* FencingService.FencingService;
-        assert.equal(yield* fencing.isProviderPrivate("local-ollama"), true);
-        assert.equal(yield* fencing.isProviderPrivate("finite-lan"), true);
-        assert.equal(yield* fencing.isProviderPrivate("openai-gen"), false);
-        assert.equal(yield* fencing.isProviderPrivate("openrouter-gen"), false);
-        assert.equal(yield* fencing.isProviderPrivate("groq-gen"), false);
-        assert.equal(yield* fencing.isProviderPrivate("anthropic-gen"), false);
+  it.effect("defaults all text generators to non-private until explicitly marked private", () =>
+    Effect.gen(function* () {
+      const fencing = yield* FencingService.FencingService;
+      assert.equal(yield* fencing.isProviderPrivate("local-ollama"), false);
+      assert.equal(yield* fencing.isProviderPrivate("finite-lan"), false);
+      assert.equal(yield* fencing.isProviderPrivate("openai-gen"), false);
+      assert.equal(yield* fencing.isProviderPrivate("openrouter-gen"), false);
+      assert.equal(yield* fencing.isProviderPrivate("groq-gen"), false);
+      assert.equal(yield* fencing.isProviderPrivate("anthropic-gen"), false);
 
-        // Manual toggle overrides URL defaults in either direction.
-        yield* fencing.setProviderPrivate("openai-gen", true);
-        yield* fencing.setProviderPrivate("local-ollama", false);
-        assert.equal(yield* fencing.isProviderPrivate("openai-gen"), true);
-        assert.equal(yield* fencing.isProviderPrivate("local-ollama"), false);
-      }).pipe(
-        Effect.provide(
-          FencingService.FencingService.layerTest({}, [
-            { instanceId: "local-ollama", baseUrl: "http://localhost:11434/v1" },
-            { instanceId: "finite-lan", baseUrl: "https://finite.internal:8080/v1" },
-            { instanceId: "openai-gen", baseUrl: "https://api.openai.com/v1" },
-            { instanceId: "openrouter-gen", baseUrl: "https://openrouter.ai/api/v1" },
-            { instanceId: "groq-gen", baseUrl: "https://api.groq.com/openai/v1" },
-            { instanceId: "anthropic-gen", baseUrl: "https://api.anthropic.com" },
-          ]),
-        ),
+      // Manual opt-in marks a generator private; toggling back off restores non-private.
+      yield* fencing.setProviderPrivate("local-ollama", true);
+      yield* fencing.setProviderPrivate("finite-lan", true);
+      assert.equal(yield* fencing.isProviderPrivate("local-ollama"), true);
+      assert.equal(yield* fencing.isProviderPrivate("finite-lan"), true);
+
+      yield* fencing.setProviderPrivate("local-ollama", false);
+      assert.equal(yield* fencing.isProviderPrivate("local-ollama"), false);
+    }).pipe(
+      Effect.provide(
+        FencingService.FencingService.layerTest({}, [
+          { instanceId: "local-ollama", baseUrl: "http://localhost:11434/v1" },
+          { instanceId: "finite-lan", baseUrl: "https://finite.internal:8080/v1" },
+          { instanceId: "openai-gen", baseUrl: "https://api.openai.com/v1" },
+          { instanceId: "openrouter-gen", baseUrl: "https://openrouter.ai/api/v1" },
+          { instanceId: "groq-gen", baseUrl: "https://api.groq.com/openai/v1" },
+          { instanceId: "anthropic-gen", baseUrl: "https://api.anthropic.com" },
+        ]),
       ),
+    ),
   );
 
   it.effect("persists privateTextGenerationModelSelection and refuses writes while corrupt", () =>
@@ -432,6 +450,68 @@ describe("FencingService", () => {
         assert.equal(corruptResult._tag, "Failure");
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "blocks all normal privacy mutations while fencing.json is corrupt until explicit recovery backs up and resets it",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const tempBase = yield* fs.makeTempDirectoryScoped({ prefix: "t3-fencing-corrupt-" });
+          const configLayer = ServerConfig.ServerConfig.layerTest(tempBase, tempBase);
+          const config = yield* ServerConfig.ServerConfig.pipe(Effect.provide(configLayer));
+          yield* fs.makeDirectory(config.stateDir, { recursive: true });
+          const fencingPath = path.join(config.stateDir, FencingService.FENCING_FILE_NAME);
+          yield* fs.writeFileString(fencingPath, "{ broken json");
+
+          const fencingLayer = FencingService.layer.pipe(
+            Layer.provide(configLayer),
+            Layer.provide(NodeServices.layer),
+          );
+
+          yield* Effect.gen(function* () {
+            const fencing = yield* FencingService.FencingService;
+            assert.equal((yield* fencing.getSnapshot).corrupt, true);
+            assert.equal(yield* fencing.isProjectFenced(openProjectId), true);
+
+            // Ordinary privacy mutations must refuse to overwrite the corrupt file.
+            assert.equal(
+              (yield* Effect.exit(fencing.setProjectFenced(openProjectId, false)))._tag,
+              "Failure",
+            );
+            assert.equal(
+              (yield* Effect.exit(fencing.setProviderPrivate(mapleProvider, true)))._tag,
+              "Failure",
+            );
+            assert.equal(
+              (yield* Effect.exit(fencing.setThreadFenced(ThreadId.make("t-1"), false)))._tag,
+              "Failure",
+            );
+            assert.equal(
+              (yield* Effect.exit(fencing.resetThreadFence(ThreadId.make("t-1"))))._tag,
+              "Failure",
+            );
+            assert.equal(yield* fs.readFileString(fencingPath), "{ broken json");
+
+            // Explicit recovery backs up the corrupt file and resets cleanly.
+            const recovered = yield* fencing.recoverCorruptState;
+            assert.equal(recovered.corrupt, false);
+            assert.equal(yield* fencing.isProjectFenced(openProjectId), false);
+
+            const entries = yield* fs.readDirectory(config.stateDir);
+            const backup = entries.find((entry) =>
+              entry.startsWith(`${FencingService.FENCING_FILE_NAME}.corrupt.`),
+            );
+            assert.isDefined(backup);
+            assert.equal(
+              yield* fs.readFileString(path.join(config.stateDir, backup!)),
+              "{ broken json",
+            );
+          }).pipe(Effect.provide(fencingLayer));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect(
@@ -476,7 +556,7 @@ describe("FencingService", () => {
         }
       }).pipe(
         Effect.provide(
-          FencingService.FencingService.layerTest({}, [
+          FencingService.FencingService.layerTest({ privateProviderInstanceIds: ["maple_work"] }, [
             { instanceId: "claudeAgent", driver: "claudeAgent" },
             { instanceId: "codex", driver: "codex" },
             { instanceId: "maple_work", driver: "acpRegistry" },

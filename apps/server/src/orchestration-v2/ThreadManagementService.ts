@@ -76,6 +76,14 @@ import { cancelledBeforeStart, latestRestartContinuation } from "./RestartBackgr
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import {
+  FencingService,
+  isFencingConfigured,
+  isIsolatedCloudDelegateWorkspace,
+  isProjectFencedIfConfigured,
+  isProviderPrivateIfConfigured,
+  resolveThreadFenceIfConfigured,
+} from "../fencing/FencingService.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { checkOutput, outputRequestProblem } from "./runOutput.ts";
 import { routineSpan } from "@t3tools/shared/observability";
@@ -373,10 +381,14 @@ export class ThreadManagementProviderInstanceDisabledError extends Schema.Tagged
   {
     projectId: ProjectId,
     instanceId: ProviderInstanceId,
+    detail: Schema.optional(Schema.String),
   },
 ) {
   override get message(): string {
-    return `Provider instance "${this.instanceId}" is disabled for project ${this.projectId}.`;
+    return (
+      this.detail ??
+      `Provider instance "${this.instanceId}" is disabled for project ${this.projectId}.`
+    );
   }
 }
 
@@ -644,6 +656,79 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const worktreeRestore = yield* ThreadWorktreeRestore;
+  const makeFencing = Option.getOrUndefined(yield* Effect.serviceOption(FencingService));
+  const withMakeFencing = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.serviceOption(FencingService).pipe(
+      Effect.flatMap((callTimeFencing) =>
+        Option.isSome(callTimeFencing) || makeFencing === undefined
+          ? effect
+          : effect.pipe(Effect.provideService(FencingService, makeFencing)),
+      ),
+    );
+
+  const assertProviderAllowedForFencedProject = (input: {
+    readonly projectId: ProjectId;
+    readonly commandId: CommandId;
+    readonly instanceId: ProviderInstanceId;
+    readonly worktreePath?: string | null | undefined;
+  }): Effect.Effect<void, ThreadManagementProviderInstanceDisabledError> =>
+    receipts.getByCommandId(input.commandId).pipe(
+      Effect.orElseSucceed(() => Option.none()),
+      Effect.flatMap((receipt) =>
+        Option.isSome(receipt) || isIsolatedCloudDelegateWorkspace(input.worktreePath)
+          ? Effect.void
+          : withMakeFencing(
+              Effect.gen(function* () {
+                if (!(yield* isFencingConfigured)) return;
+                if (yield* isProviderPrivateIfConfigured(input.instanceId)) return;
+                if (yield* isProjectFencedIfConfigured(input.projectId)) {
+                  return yield* new ThreadManagementProviderInstanceDisabledError({
+                    projectId: input.projectId,
+                    instanceId: input.instanceId,
+                    detail: `This project is fenced and cannot use non-private provider "${input.instanceId}". Choose a private provider or unfence the project first.`,
+                  });
+                }
+              }),
+            ),
+      ),
+    );
+
+  const assertProviderAllowedForFencedThread = (input: {
+    readonly threadId: ThreadId;
+    readonly projectId: ProjectId;
+    readonly commandId: CommandId;
+    readonly instanceId: ProviderInstanceId;
+    readonly worktreePath?: string | null | undefined;
+  }): Effect.Effect<void, ThreadManagementProviderInstanceDisabledError> =>
+    receipts.getByCommandId(input.commandId).pipe(
+      Effect.orElseSucceed(() => Option.none()),
+      Effect.flatMap((receipt) =>
+        Option.isSome(receipt) || isIsolatedCloudDelegateWorkspace(input.worktreePath)
+          ? Effect.void
+          : withMakeFencing(
+              Effect.gen(function* () {
+                if (!(yield* isFencingConfigured)) return;
+                if (yield* isProviderPrivateIfConfigured(input.instanceId)) return;
+                const shell = yield* orchestrator
+                  .getThreadShell(input.threadId)
+                  .pipe(Effect.orElseSucceed(() => undefined));
+                const fenced =
+                  shell === undefined
+                    ? true
+                    : shell === null
+                      ? yield* isProjectFencedIfConfigured(input.projectId)
+                      : (yield* resolveThreadFenceIfConfigured(shell)).fenced;
+                if (fenced) {
+                  return yield* new ThreadManagementProviderInstanceDisabledError({
+                    projectId: input.projectId,
+                    instanceId: input.instanceId,
+                    detail: `This thread is fenced and cannot use non-private provider "${input.instanceId}". Unfence the thread first or choose a private provider.`,
+                  });
+                }
+              }),
+            ),
+      ),
+    );
 
   const assertProviderInstanceEnabled: ThreadManagementServiceShape["assertProviderInstanceEnabled"] =
     (input) =>
@@ -786,6 +871,40 @@ const make = Effect.gen(function* () {
 
   const assertDispatchTargetEnabled = (command: OrchestrationV2ServerCommand) => {
     switch (command.type) {
+      case "thread.create":
+        return assertProviderAllowedForFencedProject({
+          projectId: command.projectId,
+          commandId: command.commandId,
+          instanceId: command.modelSelection.instanceId,
+          worktreePath: command.worktreePath,
+        });
+      case "thread.model-selection.set":
+      case "provider.switch":
+        return orchestrator.getThreadRecords(command.threadId, []).pipe(
+          Effect.flatMap((projection) =>
+            assertProviderAllowedForFencedThread({
+              threadId: command.threadId,
+              projectId: projection.thread.projectId,
+              commandId: command.commandId,
+              instanceId: command.modelSelection.instanceId,
+              worktreePath: projection.thread.worktreePath,
+            }),
+          ),
+        );
+      case "queued-run.edit":
+        return command.modelSelection === undefined
+          ? Effect.void
+          : orchestrator.getThreadRecords(command.threadId, []).pipe(
+              Effect.flatMap((projection) =>
+                assertProviderAllowedForFencedThread({
+                  threadId: command.threadId,
+                  projectId: projection.thread.projectId,
+                  commandId: command.commandId,
+                  instanceId: command.modelSelection!.instanceId,
+                  worktreePath: projection.thread.worktreePath,
+                }),
+              ),
+            );
       case "thread.metadata.update":
         return command.continuation === undefined
           ? Effect.void
@@ -795,18 +914,40 @@ const make = Effect.gen(function* () {
                   projectId: projection.thread.projectId,
                   commandId: command.commandId,
                   instanceId: projection.thread.modelSelection.instanceId,
-                }),
+                }).pipe(
+                  Effect.andThen(
+                    assertProviderAllowedForFencedThread({
+                      threadId: command.threadId,
+                      projectId: projection.thread.projectId,
+                      commandId: command.commandId,
+                      instanceId: projection.thread.modelSelection.instanceId,
+                      worktreePath: projection.thread.worktreePath,
+                    }),
+                  ),
+                ),
               ),
             );
       case "message.dispatch":
         return orchestrator.getThreadRecords(command.threadId, []).pipe(
-          Effect.flatMap((projection) =>
-            assertProviderInstanceEnabled({
+          Effect.flatMap((projection) => {
+            const targetInstanceId = (command.modelSelection ?? projection.thread.modelSelection)
+              .instanceId;
+            return assertProviderInstanceEnabled({
               projectId: projection.thread.projectId,
               commandId: command.commandId,
-              instanceId: (command.modelSelection ?? projection.thread.modelSelection).instanceId,
-            }),
-          ),
+              instanceId: targetInstanceId,
+            }).pipe(
+              Effect.andThen(
+                assertProviderAllowedForFencedThread({
+                  threadId: command.threadId,
+                  projectId: projection.thread.projectId,
+                  commandId: command.commandId,
+                  instanceId: targetInstanceId,
+                  worktreePath: projection.thread.worktreePath,
+                }),
+              ),
+            );
+          }),
         );
       case "delegated_task.request":
         return orchestrator.getThreadRecords(command.parentThreadId, []).pipe(
@@ -815,7 +956,20 @@ const make = Effect.gen(function* () {
               projectId: parent.thread.projectId,
               commandId: command.commandId,
               instanceId: command.modelSelection.instanceId,
-            }),
+            }).pipe(
+              Effect.andThen(
+                assertProviderAllowedForFencedThread({
+                  threadId: command.parentThreadId,
+                  projectId: parent.thread.projectId,
+                  commandId: command.commandId,
+                  instanceId: command.modelSelection.instanceId,
+                  worktreePath:
+                    command.workspaceStrategy?.type === "existing_worktree"
+                      ? command.workspaceStrategy.worktreePath
+                      : parent.thread.worktreePath,
+                }),
+              ),
+            ),
           ),
         );
       case "prepared-run.release":
@@ -831,7 +985,17 @@ const make = Effect.gen(function* () {
                     projectId: projection.thread.projectId,
                     commandId: command.commandId,
                     instanceId: run.providerInstanceId,
-                  });
+                  }).pipe(
+                    Effect.andThen(
+                      assertProviderAllowedForFencedThread({
+                        threadId: command.threadId,
+                        projectId: projection.thread.projectId,
+                        commandId: command.commandId,
+                        instanceId: run.providerInstanceId,
+                        worktreePath: projection.thread.worktreePath,
+                      }),
+                    ),
+                  );
             }),
           );
       default:
