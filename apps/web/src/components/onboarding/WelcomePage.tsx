@@ -1103,7 +1103,7 @@ function PrivateRemoteAccessSection() {
   const gt = useGT();
   const [open, setOpen] = useState(false);
   return (
-    <WelcomeSection title={gt("Remote access")}>
+    <WelcomeSection title={gt`Remote access`}>
       <Collapsible open={open} onOpenChange={setOpen}>
         <div className="flex min-h-10 items-center gap-3 py-1">
           <RowIcon>
@@ -1113,7 +1113,7 @@ function PrivateRemoteAccessSection() {
             <T>Pair your phone or other devices privately</T>
           </span>
           <CollapsibleTrigger render={<Button variant="ghost-muted" size="xs" />}>
-            {open ? gt("Hide") : gt("Set up")}
+            {open ? gt`Hide` : gt`Set up`}
             <ChevronDownIcon className={cn("size-3.5", open && "rotate-180")} />
           </CollapsibleTrigger>
         </div>

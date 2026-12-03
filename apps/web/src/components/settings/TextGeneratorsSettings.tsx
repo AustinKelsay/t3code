@@ -132,10 +132,10 @@ export function TextGeneratorsSettings({
               if (!outcome.ok) {
                 toastManager.add({
                   type: "error",
-                  title: gt("Failed to update text generator privacy"),
+                  title: gt`Failed to update text generator privacy`,
                   description: `${outcome.environmentLabel}: ${outcome.error}`,
                   actionProps: {
-                    children: gt("Retry"),
+                    children: gt`Retry`,
                     onClick: () => togglePrivate(nextPrivate),
                   },
                 });
@@ -170,9 +170,9 @@ export function TextGeneratorsSettings({
                       size="xs"
                       variant={isPrivate ? "secondary" : "outline"}
                       onClick={() => togglePrivate(!isPrivate)}
-                      aria-label={gt("Toggle private fencing for {name}", { name })}
+                      aria-label={gt`Toggle private fencing for ${{ name }}`}
                     >
-                      {isPrivate ? gt("Private") : gt("Cloud")}
+                      {isPrivate ? gt`Private` : gt`Cloud`}
                     </Button>
                     <Menu>
                       <MenuTrigger

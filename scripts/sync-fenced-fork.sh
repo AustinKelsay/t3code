@@ -157,6 +157,8 @@ if [[ "$SKIP_BUILD" -eq 0 ]]; then
     apps/server/src/fencing/FencingService.test.ts \
     apps/web/src/state/fencing.test.ts \
     apps/server/src/textGeneration/TextGeneration.fencing.test.ts \
+    apps/server/src/project/ThreadWorkspaceService.fencing.test.ts \
+    apps/web/src/components/chat/useComposerMenuItems.fencing.test.ts \
     apps/server/src/speech/postProcessing.test.ts \
     apps/server/src/speech/http.test.ts \
     packages/provider-core/src/server/instanceEnvironment.test.ts \
@@ -175,6 +177,7 @@ if [[ "$SKIP_BUILD" -eq 0 ]]; then
     apps/web/src/components/sidebar/sidebarTabs.logic.test.ts \
     apps/web/src/state/botProjects.test.ts \
     apps/web/src/components/Sidebar.tabs.browser.test.tsx \
+    apps/web/src/components/Sidebar.botSettle.browser.test.tsx \
     apps/server/src/mcp/McpHttpServer.test.ts \
     apps/server/src/mcp/toolkits/project/handlers.test.ts \
     apps/server/src/mcp/toolkits/environment/handlers.test.ts \

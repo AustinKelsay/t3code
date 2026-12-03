@@ -1089,6 +1089,7 @@ it.effect(
       const dependencies = Layer.mergeAll(
         harness.dependencies,
         fencingLayer,
+        Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({ discard: () => Effect.void }),
         Layer.mock(Project.ProjectService)({
           update: () => Effect.die("cloud update must not reach ProjectService"),
           delete: () => Effect.die("cloud delete must not reach ProjectService"),

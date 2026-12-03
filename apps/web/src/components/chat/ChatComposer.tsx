@@ -1311,6 +1311,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     freshSessionAvailable: props.onFreshSession !== undefined,
     compactSlashCommandAvailable,
     selectedProvider,
+    selectedProviderInstanceId: selectedModelSelection.instanceId,
     selectedProviderSkills,
     selectedProviderSlashCommands,
     showSkillsInSlashMenu: settings.showSkillsInSlashMenu,

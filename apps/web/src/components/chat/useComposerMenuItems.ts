@@ -37,6 +37,14 @@ import {
 import { searchProviderSkills } from "../../providerSkillSearch";
 import { useProjects, useVisibleThreadShells } from "~/state/entities";
 import { useEnvironmentIdentities, useEnvironmentMachines } from "~/state/environments";
+import {
+  type FencableClientThread,
+  type FencingSnapshot,
+  isProjectFencedInSnapshot,
+  isProviderPrivateInSnapshot,
+  resolveThreadFenceInSnapshot,
+  useFencingSnapshots,
+} from "~/state/fencing";
 import { offersLinkedEnvironmentsAtom } from "~/state/peerLinks";
 import {
   pullRequestEnvironment,
@@ -63,6 +71,44 @@ const COMPOSER_PULL_REQUEST_RESULT_LIMIT = 12;
 const EMPTY_PULL_REQUEST_LIST_TARGETS: ReadonlyArray<EnvironmentQueryTarget<PullRequestListInput>> =
   [];
 
+/**
+ * Hides fenced projects from `@` folder mentions when the active composer is targeting a
+ * non-private (cloud) provider or fencing state is corrupt.
+ */
+export function filterComposerProjectsForFencing<T extends { readonly id: string }>(input: {
+  readonly projects: ReadonlyArray<T>;
+  readonly snapshot: FencingSnapshot | undefined;
+  readonly selectedProviderInstanceId: ProviderInstanceId;
+}): ReadonlyArray<T> {
+  if (isProviderPrivateInSnapshot(input.snapshot, input.selectedProviderInstanceId)) {
+    return input.projects;
+  }
+  return input.projects.filter((project) => !isProjectFencedInSnapshot(input.snapshot, project.id));
+}
+
+/**
+ * Hides fenced threads from `@` thread mentions when the active composer is targeting a
+ * non-private (cloud) provider or fencing state is corrupt, preventing fenced titles from leaking
+ * into cloud prompts.
+ */
+export function filterComposerThreadsForFencing<
+  T extends FencableClientThread & { readonly environmentId: EnvironmentId },
+>(input: {
+  readonly shells: ReadonlyArray<T>;
+  readonly environmentId: EnvironmentId;
+  readonly snapshotsByEnv: Readonly<Record<string, FencingSnapshot | undefined>>;
+  readonly selectedProviderInstanceId: ProviderInstanceId;
+}): ReadonlyArray<T> {
+  const localSnapshot = input.snapshotsByEnv[input.environmentId];
+  if (isProviderPrivateInSnapshot(localSnapshot, input.selectedProviderInstanceId)) {
+    return input.shells;
+  }
+  return input.shells.filter(
+    (shell) =>
+      !resolveThreadFenceInSnapshot(input.snapshotsByEnv[shell.environmentId], shell).fenced,
+  );
+}
+
 /** Builds the @, /, $ and # suggestion lists, running the searches each trigger needs. */
 export function useComposerMenuItems({
   composerTrigger,
@@ -78,6 +124,7 @@ export function useComposerMenuItems({
   freshSessionAvailable,
   compactSlashCommandAvailable,
   selectedProvider,
+  selectedProviderInstanceId,
   selectedProviderSkills,
   selectedProviderSlashCommands,
   showSkillsInSlashMenu,
@@ -98,6 +145,7 @@ export function useComposerMenuItems({
   readonly freshSessionAvailable: boolean;
   readonly compactSlashCommandAvailable: boolean;
   readonly selectedProvider: ProviderDriverKind;
+  readonly selectedProviderInstanceId: ProviderInstanceId;
   readonly selectedProviderSkills: ServerProvider["skills"];
   readonly selectedProviderSlashCommands: ServerProvider["slashCommands"];
   readonly showSkillsInSlashMenu: boolean;
@@ -128,6 +176,9 @@ export function useComposerMenuItems({
   const isPathTrigger = composerTriggerKind === "path";
   const environmentThreadShells = useVisibleThreadShells(isPathTrigger);
   const projects = useProjects();
+  const fencingSnapshotsByEnv = useFencingSnapshots(
+    isPathTrigger ? [environmentId, ...linkedEnvironments.keys()] : [environmentId],
+  );
   // Mounts older settled threads matching the mention, here and on linked machines, which shells
   // may leave out.
   useThreadSearch(
@@ -213,10 +264,21 @@ export function useComposerMenuItems({
   const items = ((): ComposerCommandItem[] => {
     if (!composerTrigger) return [];
     if (composerTrigger.kind === "path") {
+      const visibleThreadShells = filterComposerThreadsForFencing({
+        shells: environmentThreadShells,
+        environmentId,
+        snapshotsByEnv: fencingSnapshotsByEnv,
+        selectedProviderInstanceId,
+      });
+      const visibleProjects = filterComposerProjectsForFencing({
+        projects,
+        snapshot: fencingSnapshotsByEnv[environmentId],
+        selectedProviderInstanceId,
+      });
       return [
         ...matchComposerThreadItems(
           {
-            shells: environmentThreadShells,
+            shells: visibleThreadShells,
             environmentId,
             linkedEnvironments,
             excludeThreadId: activeThreadId,
@@ -243,7 +305,7 @@ export function useComposerMenuItems({
           query: composerTrigger.query,
         }),
         ...matchComposerProjectItems({
-          projects,
+          projects: visibleProjects,
           environmentId,
           query: composerTrigger.query,
         }).map((item) => ({

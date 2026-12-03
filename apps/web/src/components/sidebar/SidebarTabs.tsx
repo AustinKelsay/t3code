@@ -30,9 +30,9 @@ function ClosedTabDot(props: { threads: ReadonlyArray<SidebarThreadSummary> }) {
   );
   if (dot === null || dot === "working") return null;
   const label = {
-    attention: gt("needs you", { $context: "sidebar tab status, read after its name" }),
-    failed: gt("failed", { $context: "sidebar tab status, read after its name" }),
-    unread: gt("done", { $context: "sidebar tab status, read after its name" }),
+    attention: gt({ context: "sidebar tab status, read after its name" })`needs you`,
+    failed: gt({ context: "sidebar tab status, read after its name" })`failed`,
+    unread: gt({ context: "sidebar tab status, read after its name" })`done`,
   }[dot];
   return (
     <span className={`size-1.5 rounded-full ${DOT_CLASS_NAME[dot]}`}>
@@ -51,7 +51,7 @@ export function SidebarTabs(props: {
   const dot = <ClosedTabDot threads={props.closedTabThreads} />;
   return (
     <ToggleGroup
-      aria-label={gt("Sidebar list")}
+      aria-label={gt`Sidebar list`}
       className="mb-1 w-full *:flex-1"
       value={[props.tab]}
       onValueChange={(next) => {

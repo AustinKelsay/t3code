@@ -21,12 +21,12 @@ const OPEN_PROJECT_ID = ProjectId.make("project-open");
 
 function makeSnapshot(input: {
   readonly instanceId: ProviderInstanceId;
-  readonly driver: ServerProvider["driver"];
+  readonly driver: string;
   readonly modelSlug: string;
 }): ServerProvider {
   return {
     instanceId: input.instanceId,
-    driver: input.driver,
+    driver: input.driver as ServerProvider["driver"],
     provider: input.driver,
     label: input.instanceId,
     displayName: input.instanceId,
@@ -117,7 +117,7 @@ function makeTestLayer(options: {
   const textGeneratorsLayer = Layer.succeed(TextGenerators.TextGenerators, {
     runner: (id) => {
       const cfg = options.textGenerators?.[id];
-      if (!cfg) return Effect.succeed(undefined);
+      if (!cfg) return Effect.undefined;
       return Effect.succeed((request) =>
         Ref.update(options.called, (items) => [
           ...items,
@@ -141,11 +141,11 @@ function makeTestLayer(options: {
 
   const registryLayer = Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
     listInstances: Effect.succeed(instances),
-    getInstance: (id) => Effect.succeed(instances.find((item) => item.instanceId === id)),
+    getInstance: (id: unknown) => Effect.succeed(instances.find((item) => item.instanceId === id)),
   } as unknown as ProviderInstanceRegistry.ProviderInstanceRegistry["Service"]);
 
   const gateLayer = Layer.succeed(ProviderInstallationGate.ProviderInstallationGate, {
-    execute: (_id, effect) => effect,
+    execute: (_id: unknown, effect: unknown) => effect,
   } as unknown as ProviderInstallationGate.ProviderInstallationGate["Service"]);
 
   const sourceControlLayer = Layer.succeed(
@@ -331,10 +331,9 @@ describe("TextGeneration central fencing", () => {
             const tg = yield* TextGeneration.TextGeneration;
             return yield* tg.generateReviewGuide({
               cwd: "/tmp",
-              pullRequest: {} as never,
               modelSelection: { instanceId: CLOUD_PROVIDER_ID, model: "gpt-5.3-codex" },
               projectId: FENCED_PROJECT_ID,
-            });
+            } as never);
           }).pipe(Effect.provide(layer)),
         );
         assert.equal(reviewExit._tag, "Failure");

@@ -297,7 +297,7 @@ function runInOrder<T>(environmentId: EnvironmentId, request: () => Promise<T>):
 }
 const lastFailureAtByEnv = new Map<string, number>();
 
-async function refreshFencingSnapshot(
+export async function refreshFencingSnapshot(
   environmentId: EnvironmentId,
 ): Promise<FencingSnapshot | null> {
   if (inflightLoads.has(environmentId)) {

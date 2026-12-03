@@ -381,7 +381,8 @@ effectIt.effect.each([
       });
     }),
 );
-effectIt.scoped("blocks cloud voice transcription when the request is fenced", () =>
+
+effectIt.effect("blocks cloud voice transcription when the request is fenced", () =>
   Effect.gen(function* () {
     const cloudTranscribe = vi.fn(() => Effect.succeed("should not run"));
     const fencingLayer = FencingService.FencingService.layerTest({});
@@ -395,6 +396,7 @@ effectIt.scoped("blocks cloud voice transcription when the request is fenced", (
         Layer.provide(Layer.mock(SpeechService.SpeechService)({})),
         Layer.provide(cloudLayer),
         Layer.provide(fencingLayer),
+        Layer.provide(dependencies),
         Layer.provide(NodeServices.layer),
         Layer.provide(HttpServer.layerServices),
       ),
@@ -402,7 +404,7 @@ effectIt.scoped("blocks cloud voice transcription when the request is fenced", (
     );
     yield* Effect.addFinalizer(() => Effect.promise(dispose));
     const context = yield* Layer.build(
-      Layer.mergeAll(fencingLayer, cloudLayer, NodeServices.layer),
+      Layer.mergeAll(dependencies, fencingLayer, cloudLayer, NodeServices.layer),
     );
     const body = encodeSpeechPcmRequest(new Uint8Array(3200), {
       ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
@@ -423,7 +425,7 @@ effectIt.scoped("blocks cloud voice transcription when the request is fenced", (
   }),
 );
 
-effectIt.scoped(
+effectIt.effect(
   "blocks cloud voice transcription when fencing is configured and the request omits fencing context",
   () =>
     Effect.gen(function* () {
@@ -439,6 +441,7 @@ effectIt.scoped(
           Layer.provide(Layer.mock(SpeechService.SpeechService)({})),
           Layer.provide(cloudLayer),
           Layer.provide(fencingLayer),
+          Layer.provide(dependencies),
           Layer.provide(NodeServices.layer),
           Layer.provide(HttpServer.layerServices),
         ),
@@ -446,7 +449,7 @@ effectIt.scoped(
       );
       yield* Effect.addFinalizer(() => Effect.promise(dispose));
       const context = yield* Layer.build(
-        Layer.mergeAll(fencingLayer, cloudLayer, NodeServices.layer),
+        Layer.mergeAll(dependencies, fencingLayer, cloudLayer, NodeServices.layer),
       );
       const body = encodeSpeechPcmRequest(
         new Uint8Array(3200),

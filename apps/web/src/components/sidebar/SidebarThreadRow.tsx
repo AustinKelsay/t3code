@@ -1276,7 +1276,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     >
       {threadFence.fenced ? (
         <LockIcon
-          aria-label={gt("Fenced thread")}
+          aria-label={gt`Fenced thread`}
           className="mr-1 inline-block size-3 shrink-0 align-[-0.1em] text-warning"
         />
       ) : null}

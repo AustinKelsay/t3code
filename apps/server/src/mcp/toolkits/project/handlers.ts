@@ -716,7 +716,10 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       const visible: Array<ProjectRecord> = [];
       let rawCursor: number | null = 0;
       while (rawCursor !== null) {
-        const batch = yield* projects
+        const batch: {
+          readonly projects: ReadonlyArray<ProjectRecord>;
+          readonly nextCursor: number | null;
+        } = yield* projects
           .listPage({ cursor: rawCursor, limit: 100 })
           .pipe(Effect.mapError(unavailable));
         for (const project of batch.projects) {

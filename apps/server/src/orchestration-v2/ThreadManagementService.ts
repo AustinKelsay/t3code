@@ -12,6 +12,7 @@ import type {
 import {
   type ChatAttachment,
   CommandId,
+  type ComposerContextRecord,
   isDelegatedAppThread,
   isListedThreadLineage,
   isOrchestrationV2WorkActive,
@@ -45,6 +46,10 @@ import {
   type TurnItemId,
 } from "@t3tools/contracts";
 import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import { composerFileLinkPath } from "@t3tools/shared/composerTrigger";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { parseMarkdownFileLink } from "@t3tools/shared/markdownLinks";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { latestUnheldRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
@@ -55,8 +60,10 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -65,7 +72,9 @@ import * as Stream from "effect/Stream";
 
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as ProjectStore from "./ProjectStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import { projectedRowEncodedBytes } from "./threadHistoryPaging.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -647,6 +656,31 @@ const FORCE_STOP_REASON = "Force stopped by user";
 const FORCE_STOP_RELEASE_WAIT = "10 seconds";
 const isForceStopThreadError = Schema.is(OrchestrationV2ForceStopThreadError);
 
+const MARKDOWN_LINK_DESTINATION_PATTERN = /\[(?:\\.|[^\]])*\]\((<[^>\r\n]+>|[^)\s]+)\)/g;
+
+function extractReferencedFilePaths(
+  text: string,
+  records?: ReadonlyArray<ComposerContextRecord> | undefined,
+): ReadonlyArray<string> {
+  const paths = new Set<string>();
+  for (const record of records ?? []) {
+    if (record.kind === "mention" && "path" in record && record.path.length > 0) {
+      paths.add(record.path);
+    }
+  }
+  for (const match of text.matchAll(MARKDOWN_LINK_DESTINATION_PATTERN)) {
+    const rawDestination = match[1];
+    if (!rawDestination) continue;
+    const parsed = parseMarkdownFileLink(rawDestination);
+    if (parsed === null) continue;
+    const linkPath = composerFileLinkPath(rawDestination, parsed.path);
+    if (linkPath.length > 0) {
+      paths.add(linkPath);
+    }
+  }
+  return Array.from(paths);
+}
+
 const make = Effect.gen(function* () {
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -658,6 +692,17 @@ const make = Effect.gen(function* () {
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const worktreeRestore = yield* ThreadWorktreeRestore;
   const makeFencing = Option.getOrUndefined(yield* Effect.serviceOption(FencingService));
+  const makeProjectStore = Option.getOrUndefined(
+    yield* Effect.serviceOption(ProjectStore.ProjectStoreV2),
+  );
+  const makeFileSystem = Option.getOrUndefined(yield* Effect.serviceOption(FileSystem.FileSystem));
+  const makePath = Option.getOrUndefined(yield* Effect.serviceOption(Path.Path));
+  const makeServerEnvironment = Option.getOrUndefined(
+    yield* Effect.serviceOption(ServerEnvironment.ServerEnvironmentIdentity),
+  );
+  const makeHomeDirectory = Option.getOrUndefined(
+    yield* Effect.serviceOption(HostProcess.HomeDirectory),
+  );
   const withMakeFencing = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     Effect.serviceOption(FencingService).pipe(
       Effect.flatMap((callTimeFencing) =>
@@ -739,6 +784,169 @@ const make = Effect.gen(function* () {
                     instanceId: input.instanceId,
                     detail: `This thread is fenced and cannot use non-private provider "${providerLabel}". Unfence the thread first or choose a private provider.`,
                   });
+                }
+              }),
+            ),
+      ),
+    );
+
+  const assertMessageReferencesAllowedForProvider = (input: {
+    readonly threadId: ThreadId;
+    readonly projectId: ProjectId;
+    readonly commandId: CommandId;
+    readonly instanceId: ProviderInstanceId;
+    readonly worktreePath?: string | null | undefined;
+    readonly text: string;
+    readonly records?: ReadonlyArray<ComposerContextRecord> | undefined;
+  }): Effect.Effect<void, ThreadManagementProviderInstanceDisabledError> =>
+    receipts.getByCommandId(input.commandId).pipe(
+      Effect.orElseSucceed(() => Option.none()),
+      Effect.flatMap((receipt) =>
+        Option.isSome(receipt)
+          ? Effect.void
+          : withMakeFencing(
+              Effect.gen(function* () {
+                const fencing = Option.getOrUndefined(yield* Effect.serviceOption(FencingService));
+                if (fencing === undefined) return;
+                if (yield* fencing.isProviderPrivate(input.instanceId)) return;
+
+                const formatProviderLabel = Effect.gen(function* () {
+                  const currentSettings = yield* serverSettings.getSettings.pipe(
+                    Effect.orElseSucceed(() => undefined),
+                  );
+                  return formatFencedProviderDisplayName(currentSettings, input.instanceId);
+                });
+
+                // 1. Block referencing fenced threads on the local environment in non-private prompts.
+                const threadRecords = (input.records ?? []).filter(
+                  (
+                    record,
+                  ): record is Extract<
+                    ComposerContextRecord,
+                    { readonly kind: "thread"; readonly threadId: ThreadId }
+                  > =>
+                    record.kind === "thread" &&
+                    "threadId" in record &&
+                    "environmentId" in record &&
+                    record.threadId !== input.threadId,
+                );
+                if (threadRecords.length > 0) {
+                  const localEnvironmentId =
+                    makeServerEnvironment === undefined
+                      ? undefined
+                      : yield* makeServerEnvironment.getEnvironmentId.pipe(
+                          Effect.orElseSucceed(() => undefined),
+                        );
+                  for (const record of threadRecords) {
+                    if (
+                      localEnvironmentId !== undefined &&
+                      record.environmentId !== localEnvironmentId
+                    ) {
+                      continue;
+                    }
+                    const refShell = yield* orchestrator
+                      .getThreadShell(record.threadId)
+                      .pipe(Effect.orElseSucceed(() => null));
+                    if (refShell !== null && (yield* fencing.resolveThreadFence(refShell)).fenced) {
+                      const providerLabel = yield* formatProviderLabel;
+                      return yield* new ThreadManagementProviderInstanceDisabledError({
+                        projectId: input.projectId,
+                        instanceId: input.instanceId,
+                        detail: `This message references a fenced thread and cannot be sent to non-private provider "${providerLabel}". Remove the fenced thread reference or choose a private provider.`,
+                      });
+                    }
+                  }
+                }
+
+                // 2. Block referencing paths/folders inside fenced projects in non-private prompts.
+                const referencedPaths = extractReferencedFilePaths(input.text, input.records);
+                if (referencedPaths.length === 0) return;
+
+                const projectStore =
+                  Option.getOrUndefined(yield* Effect.serviceOption(ProjectStore.ProjectStoreV2)) ??
+                  makeProjectStore;
+                const pathService =
+                  Option.getOrUndefined(yield* Effect.serviceOption(Path.Path)) ?? makePath;
+                if (projectStore === undefined || pathService === undefined) return;
+
+                const state = yield* fencing.getState;
+                const fencedProjectIds = state.fencedProjectIds ?? [];
+                if (fencedProjectIds.length === 0) return;
+
+                const fencedProjects = yield* projectStore
+                  .list({ projectIds: fencedProjectIds.map((id) => ProjectId.make(id)) })
+                  .pipe(Effect.orElseSucceed(() => []));
+                if (fencedProjects.length === 0) return;
+
+                const fsService =
+                  Option.getOrUndefined(yield* Effect.serviceOption(FileSystem.FileSystem)) ??
+                  makeFileSystem;
+                const homeDir =
+                  Option.getOrUndefined(yield* Effect.serviceOption(HostProcess.HomeDirectory)) ??
+                  makeHomeDirectory;
+                const realPath = (value: string) =>
+                  fsService === undefined
+                    ? Effect.succeed(pathService.resolve(value))
+                    : fsService
+                        .realPath(value)
+                        .pipe(Effect.orElseSucceed(() => pathService.resolve(value)));
+
+                const ownShell = yield* orchestrator
+                  .getThreadShell(input.threadId)
+                  .pipe(Effect.orElseSucceed(() => null));
+                const ownFence =
+                  ownShell === null ? null : yield* fencing.resolveThreadFence(ownShell);
+                const ownProjectExplicitlyUnfenced = ownFence?.reason === "unfenced";
+
+                let baseDir: string | undefined = input.worktreePath ?? undefined;
+                if (baseDir === undefined) {
+                  const ownProject = yield* projectStore
+                    .get(input.projectId)
+                    .pipe(Effect.orElseSucceed(() => Option.none()));
+                  if (Option.isSome(ownProject)) {
+                    baseDir = ownProject.value.workspaceRoot;
+                  }
+                }
+
+                const resolvedFencedProjects: Array<{
+                  readonly projectId: ProjectId;
+                  readonly title: string;
+                  readonly root: string;
+                }> = [];
+                for (const project of fencedProjects) {
+                  if (project.archivedAt !== null || project.deletedAt !== null) continue;
+                  if (ownProjectExplicitlyUnfenced && project.projectId === input.projectId) {
+                    continue;
+                  }
+                  const root = yield* realPath(project.workspaceRoot);
+                  resolvedFencedProjects.push({
+                    projectId: project.projectId,
+                    title: project.title,
+                    root,
+                  });
+                }
+                if (resolvedFencedProjects.length === 0) return;
+
+                for (const rawPath of referencedPaths) {
+                  const expanded =
+                    homeDir === undefined ? rawPath : expandHomePath(rawPath, homeDir);
+                  const candidatePath = pathService.isAbsolute(expanded)
+                    ? expanded
+                    : baseDir !== undefined
+                      ? pathService.resolve(baseDir, expanded)
+                      : null;
+                  if (candidatePath === null) continue;
+                  const resolvedCandidate = yield* realPath(candidatePath);
+                  for (const fencedProject of resolvedFencedProjects) {
+                    if (isWithinRoot(pathService, resolvedCandidate, fencedProject.root)) {
+                      const providerLabel = yield* formatProviderLabel;
+                      return yield* new ThreadManagementProviderInstanceDisabledError({
+                        projectId: input.projectId,
+                        instanceId: input.instanceId,
+                        detail: `This message references a path inside fenced project "${fencedProject.title}" and cannot be sent to non-private provider "${providerLabel}". Remove the fenced reference or choose a private provider.`,
+                      });
+                    }
+                  }
                 }
               }),
             ),
@@ -907,19 +1115,35 @@ const make = Effect.gen(function* () {
           ),
         );
       case "queued-run.edit":
-        return command.modelSelection === undefined
-          ? Effect.void
-          : orchestrator.getThreadRecords(command.threadId, []).pipe(
-              Effect.flatMap((projection) =>
-                assertProviderAllowedForFencedThread({
+        return orchestrator.getThreadRecords(command.threadId, []).pipe(
+          Effect.flatMap((projection) => {
+            const targetInstanceId = (command.modelSelection ?? projection.thread.modelSelection)
+              .instanceId;
+            return (
+              command.modelSelection === undefined
+                ? Effect.void
+                : assertProviderAllowedForFencedThread({
+                    threadId: command.threadId,
+                    projectId: projection.thread.projectId,
+                    commandId: command.commandId,
+                    instanceId: command.modelSelection.instanceId,
+                    worktreePath: projection.thread.worktreePath,
+                  })
+            ).pipe(
+              Effect.andThen(
+                assertMessageReferencesAllowedForProvider({
                   threadId: command.threadId,
                   projectId: projection.thread.projectId,
                   commandId: command.commandId,
-                  instanceId: command.modelSelection!.instanceId,
+                  instanceId: targetInstanceId,
                   worktreePath: projection.thread.worktreePath,
+                  text: command.text,
+                  records: command.context?.records,
                 }),
               ),
             );
+          }),
+        );
       case "thread.metadata.update":
         return command.continuation === undefined
           ? Effect.void
@@ -959,6 +1183,17 @@ const make = Effect.gen(function* () {
                   commandId: command.commandId,
                   instanceId: targetInstanceId,
                   worktreePath: projection.thread.worktreePath,
+                }),
+              ),
+              Effect.andThen(
+                assertMessageReferencesAllowedForProvider({
+                  threadId: command.threadId,
+                  projectId: projection.thread.projectId,
+                  commandId: command.commandId,
+                  instanceId: targetInstanceId,
+                  worktreePath: projection.thread.worktreePath,
+                  text: command.text,
+                  records: command.context?.records,
                 }),
               ),
             );

@@ -30,6 +30,7 @@ describe("upstreamUpdateGuardrailRefusal", () => {
     assert.strictEqual(
       upstreamUpdateGuardrailRefusal({
         document: {
+          schemaVersion: 1,
           organization: "plebdev",
           limits: {
             updates: {

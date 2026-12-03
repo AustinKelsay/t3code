@@ -1551,17 +1551,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               const succeededNames = succeeded.map((entry) => entry.outcome.environmentLabel);
               const description =
                 succeededNames.length > 0
-                  ? gt("Updated {succeeded}, but failed on {failed}", {
-                      succeeded: succeededNames.join(", "),
-                      failed: failedSummary,
-                    })
+                  ? gt`Updated ${{ succeeded: succeededNames.join(", ") }}, but failed on ${{ failed: failedSummary }}`
                   : failedSummary;
               toastManager.add({
                 type: "error",
-                title: nextFenced ? gt("Failed to fence project") : gt("Failed to unfence project"),
+                title: nextFenced ? gt`Failed to fence project` : gt`Failed to unfence project`,
                 description,
                 actionProps: {
-                  children: gt("Retry"),
+                  children: gt`Retry`,
                   onClick: () => {
                     void applyProjectFence(failed.map((entry) => entry.ref));
                   },
@@ -3214,10 +3211,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               if (!outcome.ok) {
                 toastManager.add({
                   type: "error",
-                  title: nextFenced ? gt("Failed to fence thread") : gt("Failed to unfence thread"),
+                  title: nextFenced ? gt`Failed to fence thread` : gt`Failed to unfence thread`,
                   description: `${outcome.environmentLabel}: ${outcome.error}`,
                   actionProps: {
-                    children: gt("Retry"),
+                    children: gt`Retry`,
                     onClick: () => {
                       void applyThreadFence();
                     },
@@ -4097,11 +4094,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               className={cn("size-4 shrink-0", showAllBotThreads && "rotate-180")}
                             />
                             {showAllBotThreads
-                              ? gt("Show less")
-                              : gt(
-                                  "{count, plural, one {Show {count} more} other {Show {count} more}}",
-                                  { count: foldedBotThreads.length },
-                                )}
+                              ? gt`Show less`
+                              : gt`Show ${{ count: foldedBotThreads.length }} more`}
                           </button>
                         </li>
                       ) : null;

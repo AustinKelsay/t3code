@@ -1,7 +1,9 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   CommandId,
+  ComposerContextId,
   EnvironmentId,
   EventId,
   MessageId,
@@ -39,6 +41,7 @@ import { traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -341,7 +344,7 @@ it.effect(
           text: "Hello",
           attachments: [],
           modelSelection: { instanceId: cloudInstanceId, model: "gpt-5" },
-          dispatchMode: { type: "start_or_queue" },
+          dispatchMode: { type: "start_immediately" },
           createdBy: "user",
           creationSource: "web",
         }),
@@ -364,7 +367,7 @@ it.effect(
         text: "Hello",
         attachments: [],
         modelSelection: { instanceId: cloudInstanceId, model: "gpt-5" },
-        dispatchMode: { type: "start_or_queue" },
+        dispatchMode: { type: "start_immediately" },
         createdBy: "user",
         creationSource: "web",
       });
@@ -374,6 +377,231 @@ it.effect(
         "thread.model-selection.set",
         "message.dispatch",
       ]);
+    }).pipe(Effect.provide(layerTest));
+  },
+);
+
+it.effect(
+  "hard-blocks non-private messages referencing fenced project folders or fenced threads",
+  () => {
+    const openProjectId = ProjectId.make("project:thread-management:open");
+    const fencedProjectId = ProjectId.make("project:thread-management:secret");
+    const openThreadId = ThreadId.make("thread:thread-management:open");
+    const fencedThreadId = ThreadId.make("thread:thread-management:secret");
+    const localEnvId = EnvironmentId.make("env:local");
+    const cloudInstanceId = ProviderInstanceId.make("codex_cloud");
+    const privateInstanceId = ProviderInstanceId.make("local_private");
+    const dispatched: Array<string> = [];
+    const fencingLayer = FencingService.FencingService.layerTest({
+      fencedProjectIds: [fencedProjectId],
+      fencedThreadIds: [fencedThreadId],
+      privateProviderInstanceIds: [privateInstanceId],
+    });
+    const layerTest = ThreadManagementService.layer.pipe(
+      Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+      Layer.provide(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          getThreadShell: (id) =>
+            Effect.succeed(
+              id === fencedThreadId
+                ? ({
+                    id: fencedThreadId,
+                    projectId: fencedProjectId,
+                    providerInstanceId: privateInstanceId,
+                    modelSelection: { instanceId: privateInstanceId, model: "qwen" },
+                    worktreePath: null,
+                  } as never)
+                : ({
+                    id: openThreadId,
+                    projectId: openProjectId,
+                    providerInstanceId: cloudInstanceId,
+                    modelSelection: { instanceId: cloudInstanceId, model: "gpt-5" },
+                    worktreePath: null,
+                  } as never),
+            ),
+          getThreadRecords: () =>
+            Effect.succeed({
+              thread: {
+                id: openThreadId,
+                projectId: openProjectId,
+                deletedAt: null,
+                worktreePath: null,
+                modelSelection: { instanceId: cloudInstanceId, model: "gpt-5" },
+              },
+            } as unknown as OrchestrationV2ThreadProjection),
+          dispatch: (command) =>
+            Effect.sync(() => {
+              dispatched.push(command.type);
+              return { sequence: 1, storedEvents: [] } as never;
+            }),
+        }),
+      ),
+      Layer.provide(
+        Layer.mock(ProjectStore.ProjectStoreV2)({
+          get: (id) =>
+            Effect.succeed(
+              id === openProjectId
+                ? Option.some({
+                    projectId: openProjectId,
+                    title: "Open Repo",
+                    workspaceRoot: "/workspace/open-repo",
+                    archivedAt: null,
+                    deletedAt: null,
+                  } as never)
+                : Option.none(),
+            ),
+          list: () =>
+            Effect.succeed([
+              {
+                projectId: fencedProjectId,
+                title: "Secret Vault",
+                workspaceRoot: "/workspace/secret-vault",
+                archivedAt: null,
+                deletedAt: null,
+              } as never,
+            ]),
+        }),
+      ),
+      Layer.provide(
+        Layer.mock(ServerEnvironment.ServerEnvironmentIdentity)({
+          getEnvironmentId: Effect.succeed(localEnvId),
+        }),
+      ),
+      Layer.provide(
+        ServerSettings.layerTest({
+          providerInstances: {
+            [cloudInstanceId]: { driver: "codex", displayName: "plus", enabled: true },
+            [privateInstanceId]: { driver: "pi", enabled: true },
+          },
+        }),
+      ),
+      Layer.provide(NodeServices.layer),
+      Layer.provideMerge(fencingLayer),
+      Layer.provideMerge(layerReceiptsTest),
+    );
+
+    return Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+
+      // 1. Markdown file/folder link to a fenced project is blocked for cloud providers.
+      const linkBlocked = yield* Effect.flip(
+        threads.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("cmd:ref-fenced-project-link"),
+          threadId: openThreadId,
+          messageId: MessageId.make("msg:ref-fenced-project-link"),
+          text: "Compare this with [secret-vault](/workspace/secret-vault) please.",
+          attachments: [],
+          modelSelection: { instanceId: cloudInstanceId, model: "gpt-5" },
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        }),
+      );
+      expect(linkBlocked.message).toContain('fenced project "Secret Vault"');
+      expect(linkBlocked.message).toContain('"Codex (plus)"');
+
+      // 2. MentionContextRecord pointing into a fenced project is blocked for cloud providers.
+      const mentionBlocked = yield* Effect.flip(
+        threads.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("cmd:ref-fenced-project-mention"),
+          threadId: openThreadId,
+          messageId: MessageId.make("msg:ref-fenced-project-mention"),
+          text: "Check the attached folder.",
+          context: {
+            version: 1,
+            records: [
+              {
+                version: 1,
+                contextId: ComposerContextId.make("ctx-mention-1"),
+                kind: "mention",
+                label: "secret-vault",
+                path: "/workspace/secret-vault/notes.md",
+              },
+            ],
+          },
+          attachments: [],
+          modelSelection: { instanceId: cloudInstanceId, model: "gpt-5" },
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        }),
+      );
+      expect(mentionBlocked.message).toContain('fenced project "Secret Vault"');
+
+      // 3. ThreadContextRecord pointing to a fenced thread is blocked for cloud providers.
+      const threadBlocked = yield* Effect.flip(
+        threads.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("cmd:ref-fenced-thread"),
+          threadId: openThreadId,
+          messageId: MessageId.make("msg:ref-fenced-thread"),
+          text: "See earlier thread.",
+          context: {
+            version: 1,
+            records: [
+              {
+                version: 1,
+                contextId: ComposerContextId.make("ctx-thread-1"),
+                kind: "thread",
+                label: "Secret Thread",
+                environmentId: localEnvId,
+                threadId: fencedThreadId,
+                title: "Secret Thread",
+              },
+            ],
+          },
+          attachments: [],
+          modelSelection: { instanceId: cloudInstanceId, model: "gpt-5" },
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        }),
+      );
+      expect(threadBlocked.message).toContain("references a fenced thread");
+
+      // 4. Editing a queued run to add a fenced project link is also blocked on cloud providers.
+      const editBlocked = yield* Effect.flip(
+        threads.dispatch({
+          type: "queued-run.edit",
+          commandId: CommandId.make("cmd:edit-ref-fenced-project"),
+          threadId: openThreadId,
+          runId: RunId.make("run:queued-1"),
+          text: "Also inspect [secret-vault](/workspace/secret-vault/keys.txt)",
+        }),
+      );
+      expect(editBlocked.message).toContain('fenced project "Secret Vault"');
+
+      // 5. The same fenced project & thread references succeed when targeting a private provider.
+      yield* threads.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("cmd:ref-fenced-private-ok"),
+        threadId: openThreadId,
+        messageId: MessageId.make("msg:ref-fenced-private-ok"),
+        text: "Compare with [secret-vault](/workspace/secret-vault).",
+        context: {
+          version: 1,
+          records: [
+            {
+              version: 1,
+              contextId: ComposerContextId.make("ctx-thread-2"),
+              kind: "thread",
+              label: "Secret Thread",
+              environmentId: localEnvId,
+              threadId: fencedThreadId,
+              title: "Secret Thread",
+            },
+          ],
+        },
+        attachments: [],
+        modelSelection: { instanceId: privateInstanceId, model: "qwen" },
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+
+      expect(dispatched).toEqual(["message.dispatch"]);
     }).pipe(Effect.provide(layerTest));
   },
 );

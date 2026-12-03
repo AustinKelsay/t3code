@@ -107,7 +107,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
           {group.displayName}
         </span>
         {isFencedProject ? (
-          <LockIcon aria-label={gt("Fenced project")} className="size-3 shrink-0 text-warning" />
+          <LockIcon aria-label={gt`Fenced project`} className="size-3 shrink-0 text-warning" />
         ) : null}
         {dot ? (
           <span className={cn("size-1.5 shrink-0 rounded-full", FOLDER_DOT_CLASS_NAME[dot])}>

@@ -4,11 +4,17 @@ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { ProjectId, ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
-import { FolderXIcon } from "lucide-react";
+import { FolderXIcon, LockIcon } from "lucide-react";
 import { useState } from "react";
 
 import { m } from "../../i18n/messages";
 import { useProject, useProjects, useThreadShell } from "../../state/entities";
+import {
+  isProjectFencedInSnapshot,
+  refreshFencingSnapshot,
+  resolveThreadFenceInSnapshot,
+  useFencingSnapshot,
+} from "../../state/fencing";
 import { projectEnvironment } from "../../state/projects";
 import {
   closeThreadWorkspaceDialog,
@@ -100,6 +106,8 @@ function ThreadWorkspaceDialog({ request }: { readonly request: ThreadWorkspaceD
   const { thread, mode } = request;
   const gt = useGT();
   const shell = useThreadShell(thread);
+  const fencingSnapshot = useFencingSnapshot(thread.environmentId);
+  const threadFence = shell ? resolveThreadFenceInSnapshot(fencingSnapshot, shell) : null;
   const current = useProject(shell ? scopeProjectRef(thread.environmentId, shell.projectId) : null);
   const projects = useProjects().filter(
     (project) =>
@@ -113,6 +121,15 @@ function ThreadWorkspaceDialog({ request }: { readonly request: ThreadWorkspaceD
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const source = shell?.worktreePath ?? current?.workspaceRoot;
+  const destinationProjectFenced =
+    mode === "project" && selection !== null && selection !== "scratch"
+      ? isProjectFencedInSnapshot(fencingSnapshot, selection)
+      : false;
+  const preservesThreadFenceOnMove =
+    threadFence?.fenced === true &&
+    (mode === "scratch" || (selection !== null && !destinationProjectFenced));
+  const entersFencedProjectOnMove =
+    threadFence?.fenced !== true && mode === "project" && destinationProjectFenced;
   const close = () => closeThreadWorkspaceDialog(request);
   const submit = async () => {
     const target =
@@ -136,6 +153,7 @@ function ThreadWorkspaceDialog({ request }: { readonly request: ThreadWorkspaceD
       );
       return;
     }
+    void refreshFencingSnapshot(thread.environmentId);
     toastManager.add({
       type: "success",
       title: gt`Thread workspace updated`,
@@ -187,20 +205,31 @@ function ThreadWorkspaceDialog({ request }: { readonly request: ThreadWorkspaceD
                 onValueChange={(value) => setSelection(value as ProjectId | "scratch")}
                 disabled={pending}
               >
-                {projects.map((project) => (
-                  <label
-                    key={project.id}
-                    className="flex cursor-pointer items-center gap-3 rounded-lg border border-border p-3"
-                  >
-                    <Radio value={project.id} />
-                    <span className="min-w-0">
-                      <span className="block text-sm font-medium">{project.title}</span>
-                      <span className="block break-all font-mono text-xs text-muted-foreground">
-                        {project.workspaceRoot}
+                {projects.map((project) => {
+                  const projectFenced = isProjectFencedInSnapshot(fencingSnapshot, project.id);
+                  return (
+                    <label
+                      key={project.id}
+                      className="flex cursor-pointer items-center gap-3 rounded-lg border border-border p-3"
+                    >
+                      <Radio value={project.id} />
+                      <span className="min-w-0">
+                        <span className="flex items-center gap-1.5 text-sm font-medium">
+                          <span className="truncate">{project.title}</span>
+                          {projectFenced ? (
+                            <LockIcon
+                              aria-label={gt`Fenced project`}
+                              className="size-3.5 shrink-0 text-warning"
+                            />
+                          ) : null}
+                        </span>
+                        <span className="block break-all font-mono text-xs text-muted-foreground">
+                          {project.workspaceRoot}
+                        </span>
                       </span>
-                    </span>
-                  </label>
-                ))}
+                    </label>
+                  );
+                })}
                 {!current?.isScratch ? (
                   <label className="flex cursor-pointer items-center gap-3 rounded-lg border border-border p-3">
                     <Radio value="scratch" />
@@ -210,6 +239,21 @@ function ThreadWorkspaceDialog({ request }: { readonly request: ThreadWorkspaceD
                   </label>
                 ) : null}
               </RadioGroup>
+            ) : null}
+            {preservesThreadFenceOnMove ? (
+              <p className="text-xs text-muted-foreground">
+                <T>
+                  This thread stays fenced after moving so its history cannot be sent to non-private
+                  providers.
+                </T>
+              </p>
+            ) : entersFencedProjectOnMove ? (
+              <p className="text-xs text-muted-foreground">
+                <T>
+                  This destination project is fenced. Future turns on this thread will require a
+                  private provider.
+                </T>
+              </p>
             ) : null}
             {error ? (
               <p role="alert" className="text-sm text-destructive">

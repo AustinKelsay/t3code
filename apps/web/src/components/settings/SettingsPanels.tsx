@@ -570,7 +570,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       ? [gt`Working section`]
       : []),
     ...(settings.sidebarBotsTabEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarBotsTabEnabled
-      ? [gt("Bots tab")]
+      ? [gt`Bots tab`]
       : []),
     ...(settings.sidebarAutoSettleAfterDays !== DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays
       ? [gt`Auto-settle inactive threads`]
@@ -1032,7 +1032,7 @@ export function GeneralSettingsPanel() {
           resetAction={
             settings.sidebarBotsTabEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarBotsTabEnabled ? (
               <SettingResetButton
-                ariaLabel={gt("Reset Bots tab to default")}
+                ariaLabel={gt`Reset Bots tab to default`}
                 onClick={() =>
                   updateSettings({
                     sidebarBotsTabEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarBotsTabEnabled,
@@ -1047,7 +1047,7 @@ export function GeneralSettingsPanel() {
               onCheckedChange={(checked) =>
                 updateSettings({ sidebarBotsTabEnabled: Boolean(checked) })
               }
-              aria-label={gt("Bots tab")}
+              aria-label={gt`Bots tab`}
             />
           }
         />
@@ -2391,13 +2391,11 @@ export function ThreadsSettingsPanel() {
         <SettingsRow
           serverScoped
           {...setting("private-text-generation-model")}
-          description={gt(
-            "Used for titles, branch names, commits, PRs, and voice cleanup on fenced threads and projects. Automatic picks an enabled private text generator or private provider.",
-          )}
+          description={gt`Used for titles, branch names, commits, PRs, and voice cleanup on fenced threads and projects. Automatic picks an enabled private text generator or private provider.`}
           resetAction={
             hasServerTargets && hasAnyPrivateTextGenOverride ? (
               <SettingResetButton
-                ariaLabel={gt("Reset private text generation model to automatic")}
+                ariaLabel={gt`Reset private text generation model to automatic`}
                 onClick={() => updatePrivateTextGenSelection(null)}
               />
             ) : null
@@ -2422,9 +2420,9 @@ export function ThreadsSettingsPanel() {
                   modelOptionsByInstance={privateTextGenerationModelOptionsByInstance}
                   triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
                   {...(mixedPrivateTextGenModel
-                    ? { triggerLabel: gt("Mixed") }
+                    ? { triggerLabel: gt`Mixed` }
                     : privateTextGenSelection === null
-                      ? { triggerLabel: gt("Automatic (private)") }
+                      ? { triggerLabel: gt`Automatic (private)` }
                       : {})}
                   onInstanceModelChange={(instanceId, model) => {
                     updatePrivateTextGenSelection(createModelSelection(instanceId, model));
@@ -2679,10 +2677,8 @@ export function AboutSettingsPanel() {
           </>
         )}
         <SettingsRow
-          title={gt("P3 Code (unofficial fork)")}
-          description={gt(
-            "Plebdev's Practically Private Code: an independent, privacy-fenced fork of T3 Code. Not affiliated with, endorsed by, or maintained by T3 Tools, Inc.",
-          )}
+          title={gt`P3 Code (unofficial fork)`}
+          description={gt`Plebdev's Practically Private Code: an independent, privacy-fenced fork of T3 Code. Not affiliated with, endorsed by, or maintained by T3 Tools, Inc.`}
           control={
             <div className="flex flex-wrap items-center justify-end gap-2">
               <Button

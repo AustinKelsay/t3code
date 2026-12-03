@@ -66,6 +66,7 @@ import {
   isProjectFencedIfConfigured,
   isProviderPrivateIfConfigured,
   RequirePrivateTextGeneration,
+  resolveThreadFenceIfConfigured,
 } from "../fencing/FencingService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -722,11 +723,13 @@ const make = Effect.gen(function* () {
                 );
           const requirePrivate = yield* withMakeFencing(
             Effect.gen(function* () {
-              return (
-                (yield* isFencingConfigured) &&
-                ((yield* isProjectFencedIfConfigured(input.projectId)) ||
-                  (yield* isProviderPrivateIfConfigured(input.modelSelection.instanceId)))
-              );
+              if (!(yield* isFencingConfigured)) return false;
+              if (yield* isProjectFencedIfConfigured(input.projectId)) return true;
+              const shell = yield* threads
+                .getThreadShell(threadId)
+                .pipe(Effect.orElseSucceed(() => undefined));
+              if (shell === undefined) return true;
+              return shell === null ? false : (yield* resolveThreadFenceIfConfigured(shell)).fenced;
             }),
           );
           const generateBranch = textGeneration.generateBranchName({

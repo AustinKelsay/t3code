@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - synchronous realpath check for isolated temp delegate workspaces.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -13,6 +14,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -49,28 +51,28 @@ export class FencingPersistenceError extends Schema.TaggedError<FencingPersisten
 }
 
 export const FencingStateSchema = Schema.Struct({
-  privateProviderInstanceIds: Schema.optional(Schema.Array(Schema.String)).pipe(
-    Schema.withDecodingDefault(Effect.succeed([])),
+  privateProviderInstanceIds: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed([])),
   ),
-  cloudProviderInstanceIds: Schema.optional(Schema.Array(Schema.String)).pipe(
-    Schema.withDecodingDefault(Effect.succeed([])),
+  cloudProviderInstanceIds: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed([])),
   ),
-  fencedProjectIds: Schema.optional(Schema.Array(Schema.String)).pipe(
-    Schema.withDecodingDefault(Effect.succeed([])),
+  fencedProjectIds: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed([])),
   ),
-  fencedThreadIds: Schema.optional(Schema.Array(Schema.String)).pipe(
-    Schema.withDecodingDefault(Effect.succeed([])),
+  fencedThreadIds: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed([])),
   ),
-  unfencedThreadIds: Schema.optional(Schema.Array(Schema.String)).pipe(
-    Schema.withDecodingDefault(Effect.succeed([])),
+  unfencedThreadIds: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed([])),
   ),
   // Sidebar placement only: a bot project is fenced by the lists above, never by this one.
-  botProjectIds: Schema.optional(Schema.Array(Schema.String)).pipe(
-    Schema.withDecodingDefault(Effect.succeed([])),
+  botProjectIds: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed([])),
   ),
   // Dedicated private model override for background text generation on fenced threads/projects.
-  privateTextGenerationModelSelection: Schema.optional(Schema.NullOr(ModelSelection)).pipe(
-    Schema.withDecodingDefault(Effect.succeed(null)),
+  privateTextGenerationModelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
   ),
 });
 
@@ -449,16 +451,29 @@ function buildService(input: {
   return FencingService.of({
     getState: Ref.get(input.stateRef),
     getSnapshot: Ref.get(input.stateRef).pipe(Effect.flatMap(snapshotFor)),
-    setProviderPrivate: (providerInstanceId, isPrivate) =>
-      mutate((state) => applySetProviderPrivate(state, providerInstanceId, isPrivate)),
-    setProjectFenced: (projectId, fenced) =>
-      mutate((state) => applySetProjectFenced(state, projectId, fenced)),
-    setThreadFenced: (threadId, fenced) =>
-      mutate((state) => applySetThreadFenced(state, threadId, fenced)),
-    setProjectBot: (projectId, bot) => mutate((state) => applySetProjectBot(state, projectId, bot)),
-    resetThreadFence: (threadId) => mutate((state) => applyResetThreadFence(state, threadId)),
-    setPrivateTextGenerationModelSelection: (selection) =>
+    setProviderPrivate: Effect.fn("FencingService.setProviderPrivate")(
+      (providerInstanceId: string, isPrivate: boolean) =>
+        mutate((state) => applySetProviderPrivate(state, providerInstanceId, isPrivate)),
+    ),
+    setProjectFenced: Effect.fn("FencingService.setProjectFenced")(
+      (projectId: string, fenced: boolean) =>
+        mutate((state) => applySetProjectFenced(state, projectId, fenced)),
+    ),
+    setThreadFenced: Effect.fn("FencingService.setThreadFenced")(
+      (threadId: string, fenced: boolean) =>
+        mutate((state) => applySetThreadFenced(state, threadId, fenced)),
+    ),
+    setProjectBot: Effect.fn("FencingService.setProjectBot")((projectId: string, bot: boolean) =>
+      mutate((state) => applySetProjectBot(state, projectId, bot)),
+    ),
+    resetThreadFence: Effect.fn("FencingService.resetThreadFence")((threadId: string) =>
+      mutate((state) => applyResetThreadFence(state, threadId)),
+    ),
+    setPrivateTextGenerationModelSelection: Effect.fn(
+      "FencingService.setPrivateTextGenerationModelSelection",
+    )((selection: ModelSelection | null) =>
       mutate((state) => applySetPrivateTextGenerationModelSelection(state, selection)),
+    ),
     recoverCorruptState,
     isCorrupt: Ref.get(input.corruptRef),
     getPrivateTextGenerationModelSelection: Effect.all([
@@ -469,57 +484,74 @@ function buildService(input: {
         corrupt ? null : (state.privateTextGenerationModelSelection ?? null),
       ),
     ),
-    isProviderPrivate: (providerInstanceId) =>
+    isProviderPrivate: Effect.fn("FencingService.isProviderPrivate")((providerInstanceId: string) =>
       Effect.all([Ref.get(input.stateRef), Ref.get(input.corruptRef)]).pipe(
         Effect.map(([state, corrupt]) =>
           corrupt ? false : isProviderPrivateInState(state, providerInstanceId),
         ),
       ),
-    isCallerPrivate: (scope) =>
-      Effect.all([Ref.get(input.stateRef), Ref.get(input.corruptRef), input.getProviderHints]).pipe(
-        Effect.map(([state, corrupt, hints]) =>
-          isCallerPrivateInState(state, scope, hints, corrupt),
+    ),
+    isCallerPrivate: Effect.fn("FencingService.isCallerPrivate")(
+      (scope: Pick<McpInvocationScope, "thread" | "client">) =>
+        Effect.all([
+          Ref.get(input.stateRef),
+          Ref.get(input.corruptRef),
+          input.getProviderHints,
+        ]).pipe(
+          Effect.map(([state, corrupt, hints]) =>
+            isCallerPrivateInState(state, scope, hints, corrupt),
+          ),
         ),
-      ),
-    isProjectFenced: (projectId) =>
+    ),
+    isProjectFenced: Effect.fn("FencingService.isProjectFenced")((projectId: string) =>
       Effect.all([Ref.get(input.stateRef), Ref.get(input.corruptRef)]).pipe(
         Effect.map(([state, corrupt]) => corrupt || state.fencedProjectIds.includes(projectId)),
       ),
-    resolveThreadFence: (thread) =>
+    ),
+    resolveThreadFence: Effect.fn("FencingService.resolveThreadFence")((thread: FencableThread) =>
       Effect.all([Ref.get(input.stateRef), Ref.get(input.corruptRef), input.getProviderHints]).pipe(
         Effect.map(([state, corrupt, hints]) =>
           resolveThreadFenceInState(state, thread, hints, corrupt),
         ),
       ),
+    ),
     canAccessThread,
-    assertCanAccessThread: (scope, thread) =>
-      canAccessThread(scope, thread).pipe(
-        Effect.flatMap((allowed) =>
-          allowed
-            ? Effect.void
-            : Effect.fail(
-                new OrchestratorMcpFailure({
-                  code: "capability_denied",
-                  message: FENCED_THREAD_ERROR_MESSAGE,
-                }),
-              ),
+    assertCanAccessThread: Effect.fn("FencingService.assertCanAccessThread")(
+      (scope: Pick<McpInvocationScope, "thread" | "client">, thread: FencableThread) =>
+        canAccessThread(scope, thread).pipe(
+          Effect.flatMap((allowed) =>
+            allowed
+              ? Effect.void
+              : Effect.fail(
+                  new OrchestratorMcpFailure({
+                    code: "capability_denied",
+                    message: FENCED_THREAD_ERROR_MESSAGE,
+                  }),
+                ),
+          ),
         ),
-      ),
-    assertCanAccessProject: (scope, projectId) =>
-      Effect.all([Ref.get(input.stateRef), Ref.get(input.corruptRef), input.getProviderHints]).pipe(
-        Effect.flatMap(([state, corrupt, hints]) =>
-          !corrupt &&
-          (isCallerPrivateInState(state, scope, hints, corrupt) ||
-            !state.fencedProjectIds.includes(projectId))
-            ? Effect.void
-            : Effect.fail(
-                new OrchestratorMcpFailure({
-                  code: "capability_denied",
-                  message: FENCED_PROJECT_ERROR_MESSAGE,
-                }),
-              ),
+    ),
+    assertCanAccessProject: Effect.fn("FencingService.assertCanAccessProject")(
+      (scope: Pick<McpInvocationScope, "thread" | "client">, projectId: string) =>
+        Effect.all([
+          Ref.get(input.stateRef),
+          Ref.get(input.corruptRef),
+          input.getProviderHints,
+        ]).pipe(
+          Effect.flatMap(([state, corrupt, hints]) =>
+            !corrupt &&
+            (isCallerPrivateInState(state, scope, hints, corrupt) ||
+              !state.fencedProjectIds.includes(projectId))
+              ? Effect.void
+              : Effect.fail(
+                  new OrchestratorMcpFailure({
+                    code: "capability_denied",
+                    message: FENCED_PROJECT_ERROR_MESSAGE,
+                  }),
+                ),
+          ),
         ),
-      ),
+    ),
   });
 }
 
@@ -550,30 +582,35 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const filePath = path.join(config.stateDir, FENCING_FILE_NAME);
 
-  const loaded = yield* fs.readFileString(filePath).pipe(
-    Effect.flatMap(decodeFencingJson),
-    Effect.map((state) => ({ state, corrupt: false as const })),
-    Effect.catch((error) => {
-      if (
-        typeof error === "object" &&
-        error !== null &&
-        "_tag" in error &&
-        error._tag === "PlatformError" &&
-        "reason" in error &&
-        typeof error.reason === "object" &&
-        error.reason !== null &&
-        "_tag" in error.reason &&
-        error.reason._tag === "NotFound"
-      ) {
-        return Effect.succeed({ state: EMPTY_FENCING_STATE, corrupt: false as const });
-      }
-      // Fail closed when an existing fencing sidecar cannot be read or decoded.
-      return Effect.logError(
-        "Failed to load fencing.json; failing closed for all non-private callers until repaired.",
-        { filePath, error },
-      ).pipe(Effect.as({ state: EMPTY_FENCING_STATE, corrupt: true as const }));
-    }),
-  );
+  const loaded: { readonly state: FencingState; readonly corrupt: boolean } = yield* fs
+    .readFileString(filePath)
+    .pipe(
+      Effect.flatMap(decodeFencingJson),
+      Effect.map((state): { readonly state: FencingState; readonly corrupt: boolean } => ({
+        state,
+        corrupt: false,
+      })),
+      Effect.catch((error) => {
+        if (
+          typeof error === "object" &&
+          error !== null &&
+          "_tag" in error &&
+          error._tag === "PlatformError" &&
+          "reason" in error &&
+          typeof error.reason === "object" &&
+          error.reason !== null &&
+          "_tag" in error.reason &&
+          error.reason._tag === "NotFound"
+        ) {
+          return Effect.succeed({ state: EMPTY_FENCING_STATE, corrupt: false });
+        }
+        // Fail closed when an existing fencing sidecar cannot be read or decoded.
+        return Effect.logError(
+          "Failed to load fencing.json; failing closed for all non-private callers until repaired.",
+          { filePath, error },
+        ).pipe(Effect.as({ state: EMPTY_FENCING_STATE, corrupt: true }));
+      }),
+    );
 
   const stateRef = yield* Ref.make<FencingState>(loaded.state);
   const corruptRef = yield* Ref.make<boolean>(loaded.corrupt);
@@ -582,7 +619,6 @@ const make = Effect.gen(function* () {
   const persist = (state: FencingState): Effect.Effect<void, FencingPersistenceError> =>
     writeFileStringAtomically({
       filePath,
-      // @effect-diagnostics-next-line globalJsonInEffect:off - plain schema-validated JSON sidecar.
       contents: `${JSON.stringify(state, null, 2)}\n`,
     }).pipe(
       Effect.provideService(FileSystem.FileSystem, fs),
@@ -600,7 +636,8 @@ const make = Effect.gen(function* () {
   const backupCorruptFile = Effect.fn("FencingService.backupCorruptFile")(function* () {
     const exists = yield* fs.exists(filePath).pipe(Effect.orElseSucceed(() => false));
     if (!exists) return;
-    const backupPath = `${filePath}.corrupt.${Date.now()}`;
+    const now = yield* Clock.currentTimeMillis;
+    const backupPath = `${filePath}.corrupt.${now}`;
     yield* fs.copyFile(filePath, backupPath).pipe(
       Effect.mapError(
         (cause) =>
@@ -776,7 +813,7 @@ export function formatFencedProviderDisplayName(
   settings: Pick<ServerSettingsContract, "providerInstances"> | undefined,
   instanceId: ProviderInstanceId | string,
 ): string {
-  const entry = settings?.providerInstances[instanceId];
+  const entry = settings?.providerInstances[instanceId as ProviderInstanceId];
   if (entry !== undefined) {
     const customName = entry.displayName?.trim();
     const driverName =

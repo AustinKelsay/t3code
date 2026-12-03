@@ -23,7 +23,9 @@ import {
 } from "../orchestration-v2/Orchestrator.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as FencingService from "../fencing/FencingService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as ManagedProjectFolders from "./ManagedProjectFolders.ts";
 import * as ProjectService from "./ProjectService.ts";
 
@@ -81,10 +83,59 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const path = yield* Path.Path;
   const fileSystem = yield* FileSystem.FileSystem;
+  const makeFencing = Option.getOrUndefined(
+    yield* Effect.serviceOption(FencingService.FencingService),
+  );
+  const getFencing = Effect.serviceOption(FencingService.FencingService).pipe(
+    Effect.map((callTimeFencing) =>
+      Option.isSome(callTimeFencing) ? callTimeFencing.value : makeFencing,
+    ),
+  );
   const realPath = (folder: string) =>
     fileSystem.realPath(folder).pipe(Effect.orElseSucceed(() => folder));
 
   const fail = (reason: string) => (cause: unknown) => new ThreadWorkspaceError({ reason, cause });
+
+  const assertDirectoryDoesNotEnterOtherFencedProject = Effect.fn(
+    "ThreadWorkspaceService.assertDirectoryDoesNotEnterOtherFencedProject",
+  )(function* (input: {
+    readonly fencing: FencingService.FencingService["Service"];
+    readonly ownerProjectId: ProjectId;
+    readonly targetType: "directory" | "project-directory";
+    readonly targetPath: string;
+  }) {
+    const state = yield* input.fencing.getState;
+    const fencedProjectIds = state.fencedProjectIds ?? [];
+    if (fencedProjectIds.length === 0) return;
+    if (
+      input.targetType === "project-directory" &&
+      (yield* input.fencing.isProjectFenced(input.ownerProjectId))
+    ) {
+      return;
+    }
+    const resolvedTarget = yield* realPath(path.resolve(input.targetPath));
+    const snapshot = yield* projects.snapshot.pipe(
+      Effect.mapError(fail("Could not verify project fencing boundaries.")),
+    );
+    for (const candidate of snapshot.projects) {
+      if (
+        candidate.archivedAt != null ||
+        candidate.id === input.ownerProjectId ||
+        !fencedProjectIds.includes(candidate.id)
+      ) {
+        continue;
+      }
+      const fencedRoot = yield* realPath(path.resolve(candidate.workspaceRoot));
+      if (isWithinRoot(path, resolvedTarget, fencedRoot)) {
+        return yield* new ThreadWorkspaceError({
+          reason:
+            input.targetType === "directory"
+              ? `Cannot point this thread into fenced project "${candidate.title}". Move the thread to that project instead.`
+              : `Cannot point an unfenced project inside fenced project "${candidate.title}".`,
+        });
+      }
+    }
+  });
 
   const promote: ThreadWorkspaceService["Service"]["promote"] = Effect.fn(
     "ThreadWorkspaceService.promote",
@@ -138,9 +189,28 @@ const make = Effect.gen(function* () {
       }
     }
 
+    const fencing = yield* getFencing;
+    if (fencing !== undefined && (yield* fencing.isCorrupt)) {
+      return yield* new ThreadWorkspaceError({
+        reason:
+          "Fencing state is unreadable. Repair or recover fencing state before moving threads.",
+      });
+    }
+
     return yield* Effect.uninterruptible(
       Effect.gen(function* () {
         const projectId = yield* createProject(thread.title, folder);
+        if (fencing !== undefined) {
+          const destinationProjectFenced = yield* fencing.isProjectFenced(projectId);
+          for (const candidate of moveSet.values()) {
+            const fence = yield* fencing.resolveThreadFence(candidate);
+            if (fence.fenced && !destinationProjectFenced && fence.reason === "project") {
+              yield* fencing
+                .setThreadFenced(candidate.id, true)
+                .pipe(Effect.mapError(fail("Could not preserve thread fencing before promoting.")));
+            }
+          }
+        }
         yield* scheduledTasks
           .moveThreadTasks({ threadIds: [...moveSet.keys()], projectId })
           .pipe(Effect.mapError(fail("Could not move the thread's scheduled tasks.")));
@@ -251,6 +321,21 @@ const make = Effect.gen(function* () {
       if (directoryTarget !== null && !path.isAbsolute(directoryTarget.path)) {
         return yield* new ThreadWorkspaceError({
           reason: "Enter an absolute path on the thread's machine.",
+        });
+      }
+      const fencing = yield* getFencing;
+      if (fencing !== undefined && (yield* fencing.isCorrupt)) {
+        return yield* new ThreadWorkspaceError({
+          reason:
+            "Fencing state is unreadable. Repair or recover fencing state before moving threads.",
+        });
+      }
+      if (fencing !== undefined && directoryTarget !== null) {
+        yield* assertDirectoryDoesNotEnterOtherFencedProject({
+          fencing,
+          ownerProjectId: projectId,
+          targetType: directoryTarget.type,
+          targetPath: directoryTarget.path,
         });
       }
       if (directoryTarget?.type === "project-directory") {
@@ -365,6 +450,27 @@ const make = Effect.gen(function* () {
       const commandId = CommandId.make(`thread-workspace-move:${yield* randomId}`);
       yield* Effect.uninterruptible(
         Effect.gen(function* () {
+          if (fencing !== undefined && projectId !== thread.projectId) {
+            const sourceFence = yield* fencing.resolveThreadFence(thread);
+            const destinationProjectFenced = yield* fencing.isProjectFenced(projectId);
+            if (
+              sourceFence.fenced &&
+              !destinationProjectFenced &&
+              sourceFence.reason === "project"
+            ) {
+              yield* fencing
+                .setThreadFenced(threadId, true)
+                .pipe(Effect.mapError(fail("Could not preserve thread fencing before moving.")));
+            } else if (destinationProjectFenced && sourceFence.reason === "unfenced") {
+              yield* fencing
+                .resetThreadFence(threadId)
+                .pipe(
+                  Effect.mapError(
+                    fail("Could not apply destination project fencing before moving."),
+                  ),
+                );
+            }
+          }
           yield* threads
             .dispatch({
               type: "thread.workspace.move",
