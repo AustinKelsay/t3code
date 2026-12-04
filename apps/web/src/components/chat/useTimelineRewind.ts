@@ -27,6 +27,7 @@ import { newThreadId } from "~/lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { threadEnvironment } from "../../state/threads";
+import { refreshFencingSnapshot } from "../../state/fencing";
 import { waitForThreadShell } from "../../state/entities";
 import { openRevertConfirm } from "./ChatOverlayHosts";
 import { assetEnvironment } from "../../state/assets";
@@ -211,6 +212,7 @@ export function useTimelineRewind(input: TimelineRewindInput) {
       }
       return;
     }
+    void refreshFencingSnapshot(environmentId);
     const targetThreadReady = await waitForThreadShell(targetThreadRef);
     if (!targetThreadReady) {
       setThreadError(

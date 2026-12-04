@@ -179,6 +179,7 @@ if [[ "$SKIP_BUILD" -eq 0 ]]; then
     apps/web/src/components/Sidebar.tabs.browser.test.tsx \
     apps/web/src/components/Sidebar.botSettle.browser.test.tsx \
     apps/server/src/mcp/McpHttpServer.test.ts \
+    apps/server/src/mcp/OrchestratorMcpService.test.ts \
     apps/server/src/mcp/toolkits/project/handlers.test.ts \
     apps/server/src/mcp/toolkits/environment/handlers.test.ts \
     apps/server/src/relay/AgentAwarenessRelay.test.ts \

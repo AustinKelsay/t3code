@@ -953,6 +953,48 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  const preserveThreadFenceOnFork = (
+    command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.fork" }>,
+  ): Effect.Effect<void, Orchestrator.OrchestratorV2Error> =>
+    receipts.getByCommandId(command.commandId).pipe(
+      Effect.orElseSucceed(() => Option.none()),
+      Effect.flatMap((receipt) =>
+        Option.isSome(receipt)
+          ? Effect.void
+          : withMakeFencing(
+              Effect.gen(function* () {
+                const fencing = Option.getOrUndefined(yield* Effect.serviceOption(FencingService));
+                if (fencing === undefined) return;
+                if (yield* fencing.isCorrupt) {
+                  return yield* new Orchestrator.OrchestratorCommandRejectedError({
+                    commandId: command.commandId,
+                    commandType: command.type,
+                    cause:
+                      "Fencing state is unreadable. Repair or recover fencing state before forking threads.",
+                  });
+                }
+                const sourceProjection = yield* orchestrator.getThreadRecords(
+                  command.sourceThreadId,
+                  [],
+                );
+                const sourceFence = yield* fencing.resolveThreadFence(sourceProjection.thread);
+                if (sourceFence.fenced && sourceFence.reason === "thread") {
+                  yield* fencing.setThreadFenced(command.targetThreadId, true).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new Orchestrator.OrchestratorCommandRejectedError({
+                          commandId: command.commandId,
+                          commandType: command.type,
+                          cause: `Could not preserve thread fencing before forking: ${cause.message}`,
+                        }),
+                    ),
+                  );
+                }
+              }),
+            ),
+      ),
+    );
+
   const assertProviderInstanceEnabled: ThreadManagementServiceShape["assertProviderInstanceEnabled"] =
     (input) =>
       receipts.getByCommandId(input.commandId).pipe(
@@ -1222,6 +1264,8 @@ const make = Effect.gen(function* () {
             ),
           ),
         );
+      case "thread.fork":
+        return preserveThreadFenceOnFork(command);
       case "prepared-run.release":
       case "prepared-run.retry":
         return orchestrator

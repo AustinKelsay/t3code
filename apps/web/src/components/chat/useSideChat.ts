@@ -26,6 +26,7 @@ import { useComposerDraftStore } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { readThreadShell, waitForThreadShell } from "../../state/entities";
+import { refreshFencingSnapshot } from "../../state/fencing";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
@@ -103,6 +104,7 @@ export function useSideChat(input: {
       reportFailure(fork, m(msg("Could not start a side chat.")));
       return false;
     }
+    void refreshFencingSnapshot(threadRef.environmentId);
     // Drops the empty side chat a failed start leaves behind; one that got its message stays.
     const discard = () =>
       void deleteThread({

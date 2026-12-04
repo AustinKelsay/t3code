@@ -606,6 +606,135 @@ it.effect(
   },
 );
 
+it.effect(
+  "preserves explicit thread fencing on thread.fork and fails closed when fencing state is corrupt",
+  () => {
+    const openProjectId = ProjectId.make("project:thread-management:fork-open");
+    const sourceThreadId = ThreadId.make("thread:thread-management:fork-source");
+    const targetThreadId = ThreadId.make("thread:thread-management:fork-target");
+    const cloudInstanceId = ProviderInstanceId.make("codex_cloud");
+    const dispatched: Array<string> = [];
+
+    const makeLayer = (fencingLayer: Layer.Layer<FencingService.FencingService>) =>
+      ThreadManagementService.layer.pipe(
+        Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+        Layer.provide(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            getThreadShell: (id) =>
+              Effect.succeed({
+                id,
+                projectId: openProjectId,
+                providerInstanceId: cloudInstanceId,
+                modelSelection: { instanceId: cloudInstanceId, model: "gpt-5" },
+                worktreePath: null,
+              } as never),
+            getThreadRecords: (id) =>
+              Effect.succeed({
+                thread: {
+                  id,
+                  projectId: openProjectId,
+                  deletedAt: null,
+                  worktreePath: null,
+                  modelSelection: { instanceId: cloudInstanceId, model: "gpt-5" },
+                },
+              } as unknown as OrchestrationV2ThreadProjection),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                dispatched.push(command.type);
+                return { sequence: 1, storedEvents: [] } as never;
+              }),
+          }),
+        ),
+        Layer.provide(
+          ServerSettings.layerTest({
+            providerInstances: {
+              [cloudInstanceId]: { driver: "codex", displayName: "plus", enabled: true },
+            },
+          }),
+        ),
+        Layer.provideMerge(fencingLayer),
+        Layer.provideMerge(layerReceiptsTest),
+      );
+
+    return Effect.gen(function* () {
+      // 1. Forking an explicitly fenced thread in an unfenced project pins fencing on the fork.
+      yield* Effect.gen(function* () {
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const fencing = yield* FencingService.FencingService;
+
+        yield* threads.dispatch({
+          type: "thread.fork",
+          commandId: CommandId.make("cmd:fork-fenced-thread"),
+          sourceThreadId,
+          targetThreadId,
+          sourcePoint: { type: "latest_stable" },
+          title: "Forked secret thread",
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        expect(dispatched).toEqual(["thread.fork"]);
+        const targetFence = yield* fencing.resolveThreadFence({
+          id: targetThreadId,
+          projectId: openProjectId,
+          modelSelection: { instanceId: cloudInstanceId },
+        });
+        expect(targetFence).toEqual({ fenced: true, reason: "thread" });
+
+        // Sending on the forked thread with a non-private provider is immediately blocked.
+        const blocked = yield* Effect.flip(
+          threads.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("cmd:fork-target-cloud-send"),
+            threadId: targetThreadId,
+            messageId: MessageId.make("msg:fork-target-cloud-send"),
+            text: "Hello from fork",
+            attachments: [],
+            modelSelection: { instanceId: cloudInstanceId, model: "gpt-5" },
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          }),
+        );
+        expect(blocked.message).toContain("fenced");
+      }).pipe(
+        Effect.provide(
+          makeLayer(
+            FencingService.FencingService.layerTest({
+              fencedThreadIds: [sourceThreadId],
+            }),
+          ),
+        ),
+      );
+
+      // 2. Forking fails closed when fencing state is corrupt.
+      yield* Effect.gen(function* () {
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const rejected = yield* Effect.flip(
+          threads.dispatch({
+            type: "thread.fork",
+            commandId: CommandId.make("cmd:fork-corrupt-fencing"),
+            sourceThreadId,
+            targetThreadId: ThreadId.make("thread:thread-management:fork-target-corrupt"),
+            sourcePoint: { type: "latest_stable" },
+            title: "Should fail",
+            createdBy: "user",
+            creationSource: "web",
+          }),
+        );
+        expect(rejected._tag).toBe("OrchestratorCommandRejectedError");
+        if (rejected._tag === "OrchestratorCommandRejectedError") {
+          expect(String(rejected.cause)).toContain("Fencing state is unreadable");
+        }
+      }).pipe(
+        Effect.provide(
+          makeLayer(FencingService.FencingService.layerTest({}, [], { corrupt: true })),
+        ),
+      );
+    });
+  },
+);
+
 it.effect.each([
   { label: "fails a send that starts a turn", running: false },
   { label: "still steers a running turn", running: true },
