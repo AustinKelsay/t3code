@@ -268,6 +268,13 @@ describe("isRelayTracingEnabled", () => {
     );
   });
 
+  it("recognizes CI environments while keeping relay tracing off by default", () => {
+    assert.isTrue(OtelEnvironment.isCiEnvironment({ CI: "true" }));
+    assert.isFalse(OtelEnvironment.isCiEnvironment({ CI: "false" }));
+    assert.isFalse(OtelEnvironment.isCiEnvironment({}));
+    assert.isFalse(OtelEnvironment.isRelayTracingEnabled({}));
+  });
+
   it.effect("product opt-out beats SDK enable without disabling user-configured tracing", () =>
     Effect.gen(function* () {
       const env = {

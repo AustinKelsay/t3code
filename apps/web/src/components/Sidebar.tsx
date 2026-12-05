@@ -40,6 +40,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-inbox";
 import {
   deriveThreadListShelves,
+  filterVisibleThreadListThreads,
   partitionThreadList,
   resolveOlderSettledScopes,
   searchThreadList,
@@ -1260,14 +1261,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   };
   const [showAllBotThreads, setShowAllBotThreads] = useState(false);
   const primaryBotThreadKeys = resolvePrimaryBotThreadKeys(
-    hasBots ? filterSidebarV2VisibleThreads(listedThreads, null, delegatedUnderParent) : [],
+    hasBots ? filterVisibleThreadListThreads(listedThreads, { delegatedUnderParent }) : [],
     botByProjectKey,
     primaryEnvironmentId,
   );
   // A bot's further threads fold away until they need you.
   const foldedBotThreads = !isBotsTab
     ? EMPTY_THREADS
-    : filterSidebarV2VisibleThreads(listedThreads, null, delegatedUnderParent).filter(
+    : filterVisibleThreadListThreads(listedThreads, { delegatedUnderParent }).filter(
         (thread) =>
           isBotThread(thread) &&
           !isShelvedBotThread(thread) &&
@@ -1285,7 +1286,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       );
   const closedTabThreads = !hasBots
     ? EMPTY_THREADS
-    : filterSidebarV2VisibleThreads(listedThreads, null, delegatedUnderParent).filter(
+    : filterVisibleThreadListThreads(listedThreads, { delegatedUnderParent }).filter(
         (thread) => isBotThread(thread) !== isBotsTab && !isShelvedBotThread(thread),
       );
   // The open draft's first send names its thread in place; a finalized draft reached by
